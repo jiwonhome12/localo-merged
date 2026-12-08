@@ -15,8 +15,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+KR:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="calendar.css?v=20261126a">
-<link rel="stylesheet" href="styles.css?v=20261127k">
+<link rel="stylesheet" href="calendar.css?v=20261208a">
+<link rel="stylesheet" href="styles.css?v=20261208a">
 </head>
 <body>
 <script>document.body.dataset.sheet="peek"</script>
@@ -57,10 +57,17 @@
       <path id="morph" class="morph" d=""/>
     </svg>
     <div class="overlay" id="overlay"></div>
+    <section class="prompt-card" id="prompt-card" aria-label="여행지 추천">
+      <div class="prompt-heading"><div><span>어디로 떠나볼까요?</span><h1>원하는 여행을 들려주세요</h1></div><button type="button" id="prompt-close" aria-label="추천 창 닫기">×</button></div>
+      <form id="travel-prompt"><label class="sr-only" for="travel-query">원하는 여행 입력</label><input id="travel-query" maxlength="200" placeholder="예: 거창에서 맛있는 음식 먹고 싶어" autocomplete="off"><button type="button" id="prompt-mic" aria-label="음성으로 입력하기" title="음성으로 입력하기">🎙</button><button class="prompt-submit" type="submit">찾아보기 <span aria-hidden="true">→</span></button></form>
+      <p class="prompt-hint" id="prompt-status" role="status">지역이나 음식, 카페 등 원하는 여행을 적어주세요.</p>
+      <div id="prompt-results" class="prompt-results" aria-live="polite"></div>
+    </section>
+    <button type="button" class="prompt-reopen" id="prompt-reopen" hidden>✦ 여행지 찾아보기</button>
     <div class="map-top" id="maptop"></div>
     <div class="map-foot">
             <div class="grow"></div>
-      <span class="map-tip"><span class="mouse-tip">Ctrl + 휠로 확대·축소 · 확대 후 끌거나 휠로 이동 · 스페이스바를 누른 채 끌어도 이동</span><span class="touch-tip">두 손가락으로 확대·축소 · 확대한 지도를 밀어서 이동</span></span>
+      <span class="map-tip"><span class="mouse-tip">Ctrl + 휠로 확대·축소 · 마우스로 끌거나 휠을 굴려 지도 이동</span><span class="touch-tip">두 손가락으로 확대·축소 · 확대한 지도를 밀어서 이동</span></span>
       <span class="credit">경계: 통계청 센서스용 행정구역경계</span>
     </div>
     <!-- 지도 확대(kangbj70-cell/Loc): −/+ 버튼, 가운데 숫자를 누르면 원래 크기 -->
@@ -103,8 +110,8 @@
         <section class="trip-settings" aria-labelledby="trip-settings-title">
           <h3 id="trip-settings-title">여행 설정</h3>
           <div class="form">
-            <div class="field"><label for="d1">가는 날</label><input id="d1" type="date" value="2026-11-21"></div>
-            <div class="field"><label for="d2">오는 날</label><input id="d2" type="date" value="2026-11-22"></div>
+            <div class="field"><label for="d1">가는 날</label><input id="d1" type="date" value="2026-11-21" min="2026-01-01" max="2030-12-31"></div>
+            <div class="field"><label for="d2">오는 날</label><input id="d2" type="date" value="2026-11-22" min="2026-01-01" max="2030-12-31"></div>
             <div class="field"><label id="pplLabel">인원</label>
               <div class="stepper" role="group" aria-labelledby="pplLabel"><button type="button" id="pm" aria-label="인원 줄이기">−</button><span class="num" id="pp">2명</span><button type="button" id="pl" aria-label="인원 늘리기">+</button></div>
             </div>
@@ -155,7 +162,7 @@
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
 <script src="cloud.js?v=20261117i"></script>
 <script src="region-photos.js?v=20261126a"></script>
-<script src="calendar.js?v=20261127d"></script>
-<script src="app.js?v=20261127f"></script>
+<script src="calendar.js?v=20261208a"></script>
+<script src="app.js?v=20261208a"></script>
 </body>
 </html>

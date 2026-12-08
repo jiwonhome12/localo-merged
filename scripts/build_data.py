@@ -144,6 +144,28 @@ def spread(geo_region, count, taken):
     return points
 
 
+# 카카오 업종 분류의 일반 업종 이름. 식당·카페 분류의 마지막 단계가 이 목록에 없으면
+# 카카오가 붙인 프랜차이즈 브랜드 분류(예: '커피전문점 > 메가MGC커피', '패스트푸드 > 롯데리아')다.
+GENERIC_FOOD_CATEGORIES = {
+    '음식점', '간식', '닭강정', '떡,한과', '제과,베이커리', '기사식당', '분식', '떡볶이', '뷔페', '한식뷔페',
+    '샤브샤브', '술집', '실내포장마차', '호프,요리주점', '아시아음식', '동남아음식', '베트남음식', '야식',
+    '양식', '이탈리안', '피자', '햄버거', '일식', '돈까스,우동', '일본식라면', '일식집', '초밥,롤', '중식',
+    '중국요리', '치킨', '카페', '다방', '생과일전문점', '전통찻집', '커피전문점', '테마카페', '갤러리카페',
+    '디저트카페', '떡카페', '라이브카페', '무인카페', '북카페', '사주카페', '애견카페', '패스트푸드',
+    '퓨전요리', '퓨전한식', '한식', '감자탕', '곰탕', '국밥', '국수', '칼국수', '냉면', '두부전문점',
+    '사철탕,영양탕', '설렁탕', '수제비', '순대', '쌈밥', '육류,고기', '갈비', '곱창,막창', '닭요리',
+    '삼계탕', '불고기,두루치기', '삼겹살', '오리', '족발,보쌈', '죽', '찌개,전골', '한정식', '해물,생선',
+    '게,대게', '굴,전복', '매운탕,해물탕', '복어', '아구', '장어', '조개', '추어', '회', '해장국',
+}
+
+
+def is_chain(item):
+    """카카오가 프랜차이즈 브랜드로 분류한 식당·카페인지(지역 맛집 목록에서 뺀다)."""
+    if item.get('category') not in ('food', 'cafe') or not item.get('category_name'):
+        return False
+    return item['category_name'].split(' > ')[-1].strip() not in GENERIC_FOOD_CATEGORIES
+
+
 def main():
     src = load(ROOT / 'localo.json')
     geo = load(DATA / 'geo.json')
@@ -266,8 +288,12 @@ def main():
 
     # 기존 시트 장소와 카카오 검색 결과가 같은 장소면 카카오 ID로 합친다.
     known_urls = {p['kakao_url'] for p in verified}
+    chains = 0
     for item in load(DATA / 'kakao-places.json'):
         if item['kakao_url'] in known_urls:
+            continue
+        if is_chain(item):
+            chains += 1
             continue
         if item['region_id'] not in geo['regions'] or item['category'] not in ('food', 'cafe', 'stay', 'spot'):
             errors.append(f"카카오 장소 {item['id']}: 지역 또는 업종 오류")
@@ -290,7 +316,7 @@ def main():
     write(DATA / 'regions.json', regions)
     write(DATA / 'places.json', verified)
     approx = sum(1 for p in places if p['approx'])
-    print(f'regions.json {len(regions)}곳 · 카카오 확인 장소 {len(verified)}곳')
+    print(f'regions.json {len(regions)}곳 · 카카오 확인 장소 {len(verified)}곳 · 체인점 제외 {chains}곳')
 
 
 if __name__ == '__main__':

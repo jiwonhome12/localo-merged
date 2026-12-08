@@ -1066,3 +1066,16 @@ body.zoomed .target.sel{stroke:var(--mulberry);stroke-width:2.2px;filter:drop-sh
 .cart-people-choice{display:flex;gap:4px;margin-top:6px}
 .cart-people-choice button{border:1px solid var(--line);border-radius:999px;background:#fff;padding:4px 12px;font-size:12px;color:var(--muted)}
 .cart-people-choice button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:#fff}
+.prompt-card{position:absolute;z-index:20;top:72px;left:50%;transform:translateX(-50%);width:min(520px,calc(100% - 32px));padding:20px;background:rgba(255,253,250,.97);border:1px solid #e7dcd6;border-radius:20px;box-shadow:0 12px 35px #5e405323;box-sizing:border-box}.prompt-heading{display:flex;justify-content:space-between;align-items:flex-start}.prompt-heading span{font-size:12px;color:#97617c;font-weight:700}.prompt-heading h1{font-size:20px;margin:4px 0 14px;color:#3f3038}.prompt-heading button{border:0;background:none;font-size:24px;color:#85747c;cursor:pointer}.prompt-card form{display:flex;align-items:center;gap:6px;border:1px solid #d8c6ce;background:white;border-radius:12px;padding:5px}.prompt-card input{min-width:0;flex:1;border:0;outline:0;padding:10px;font:inherit;background:transparent}.prompt-card form button{border:0;cursor:pointer}.prompt-card #prompt-mic{background:transparent;font-size:20px;padding:8px}.prompt-card .prompt-submit{background:#965d7a;color:white;border-radius:9px;padding:11px 14px;font-weight:700;white-space:nowrap}.prompt-hint{font-size:12px;color:#786b70;margin:10px 2px 0;line-height:1.5}.prompt-results{display:grid;gap:6px;margin-top:8px}.prompt-results:empty{display:none}.prompt-results button{text-align:left;border:1px solid #eee5e8;background:#fff;border-radius:10px;padding:9px 12px;cursor:pointer;color:#493b42}.prompt-results b,.prompt-results span{display:block}.prompt-results span{font-size:12px;color:#82767b;margin-top:3px}.prompt-reopen{position:absolute;z-index:20;top:72px;left:50%;transform:translateX(-50%);border:1px solid #e0cbd5;background:#fffdfa;color:#80516a;border-radius:999px;padding:10px 16px;box-shadow:0 4px 16px #5e40531a;cursor:pointer;font-weight:700}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}@media(max-width:1023px){.prompt-card{top:60px;padding:14px}.prompt-heading h1{font-size:17px;margin-bottom:10px}.prompt-card .prompt-submit{padding:10px}.prompt-reopen{top:60px}.prompt-results{max-height:160px;overflow:auto}}
+/* 지역 장소 검색 */
+.place-search{display:flex;align-items:center;gap:8px;height:40px;margin-top:10px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--soft)}
+.place-search:focus-within{border-color:var(--accent);background:var(--bg)}
+.place-search svg{width:17px;height:17px;color:var(--muted);flex:none}
+.place-search input{flex:1;min-width:0;border:0;background:none;font:inherit;font-size:14px;color:var(--ink);outline:none}
+.add-basket:disabled{opacity:.4;cursor:not-allowed}
+/* 성능: 지도가 움직이는 동안과 휴대폰에서는 지역 모양의 그림자 효과(크게 확대하면 아주 무거움)를 뺀다 */
+.mapwrap.moving .target,.mapwrap.panning .target,.mapwrap.moving .morph{filter:none!important}
+@media (max-width:1023px){
+  body .target,body.zoomed .target.sel,.morph{filter:none!important}
+  body.zoomed .target.sel{stroke-width:2.6px}
+}

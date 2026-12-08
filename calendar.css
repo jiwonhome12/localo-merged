@@ -311,3 +311,11 @@
   .calendar-starts { inset-inline: 1px; top: 17px; gap: 0; }
   .calendar-start { font-size: 10px; line-height: 1.15; gap: 1px; letter-spacing: -.06em; }
 }
+/* 연도 선택 · 범위 밖 날짜 */
+.calendar-year select { appearance: none; border: 1px solid var(--calendar-edge); border-radius: 7px; background: #f8f4fa; color: var(--calendar-muted); font: inherit; font-weight: 750; padding: 5px 22px 5px 9px; cursor: pointer;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 11px) 52%, calc(100% - 7px) 52%; background-size: 4px 4px; background-repeat: no-repeat; }
+.calendar-year select:hover { background-color: #efe7f4; }
+.calendar-month button:disabled { opacity: .35; cursor: default; }
+.calendar-day:disabled { opacity: .25; cursor: default; }
+.calendar-intro .sr-only, .calendar-year .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

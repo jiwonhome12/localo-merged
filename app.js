@@ -27,6 +27,21 @@
   const R = REG.map((r) => ({ ...r, ...GEO.regions[r.id], short: r.name.slice(0, -1), name: r.name, sido: r.sido }));
   const RM = Object.fromEntries(R.map((r) => [r.id, r]));
   const PM = Object.fromEntries(PLACES.filter((p) => !p.sample).map((p) => [p.id, p]));
+  // 명소 사진(region-photos.js) 중 150m 안에 같은 관광지 데이터가 없는 곳(예: 고창 고인돌 유적)도 담을 수 있게
+  // 사진에 적힌 이름·좌표로 관광지를 만든다. 가격은 확인 전이라 '가격 확인 필요'(경비 계산에서 제외)
+  (() => {
+    const pj = GEO.projection, rad = Math.PI / 180;
+    const dist = (a, b) => { const h = Math.sin((b.lat - a.lat) * rad / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lng - a.lng) * rad / 2) ** 2; return 12742 * Math.asin(Math.sqrt(h)); };
+    Object.entries(window.regionPhotos || {}).forEach(([rid, list]) => list.forEach((ph) => {
+      if (ph.isExample || !ph.lat || !ph.lon || !REG.some((r) => r.id === rid)) return;
+      const at = { lat: ph.lat, lng: ph.lon };
+      if (Object.values(PM).some((p) => p.region_id === rid && p.category === 'spot' && p.lat != null && dist(at, p) < 0.15)) return;
+      const id = 'landmark-' + String(ph.src).split('/').pop().replace(/\.[a-z0-9]+$/i, '');
+      PM[id] = { id, region_id: rid, category: 'spot', name: ph.caption, lat: ph.lat, lng: ph.lon,
+        x: Math.round((pj.pad + (ph.lon - pj.lon0) * pj.k * pj.cos) * 100) / 100, y: Math.round((pj.pad + (pj.lat0 - ph.lat) * pj.k) * 100) / 100,
+        price: null, price_text: '가격 확인 필요', access_text: '명소 사진 위치', address: '', capacity: 0, merchant: '미확인', approx: false, sample: false, landmark: true };
+    }));
+  })();
   const placesByRegion = {};
   Object.values(PM).forEach((p) => { (placesByRegion[p.region_id] ||= []).push(p); });
   const placesOf = (rid) => placesByRegion[rid] || [];
@@ -87,16 +102,24 @@
     const ox = (w - box[2] * s) / 2 - box[0] * s, oy = (h - box[3] * s) / 2 - box[1] * s;
     return (x, y) => [ox + x * s, oy + y * s];
   }
-  function setVB(v) { vb = v; svg.setAttribute('viewBox', v.join(' ')); placeOverlay(); showZoom(); }
+  // 지도 영역은 바로 바꾸고, 지도 위 HTML(핀·라벨) 배치는 한 화면(프레임)에 한 번만 한다 — 끌기·휠·두 손가락 확대가 빠르게 이어져도 버벅이지 않게
+  let overlayFrame = 0;
+  function setVB(v) {
+    vb = v; svg.setAttribute('viewBox', v.join(' '));
+    if (!overlayFrame) overlayFrame = requestAnimationFrame(flushOverlay);
+  }
+  // 미뤄 둔 배치를 지금 끝낸다(배치된 위치를 읽기 전에)
+  function flushOverlay() { cancelAnimationFrame(overlayFrame); overlayFrame = 0; placeOverlay(); showZoom(); }
   let anim = null, zoomSize = null;
-  function stopZoom() { cancelAnimationFrame(anim); anim = null; zoomSize = null; }
+  function stopZoom() { cancelAnimationFrame(anim); anim = null; zoomSize = null; wrap.classList.remove('moving'); }
   function animateVB(to, ms = 650, done) {
     stopZoom(); stopIntro();
     const from = vb.slice(), t0 = performance.now();
-    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { setVB(to); if (done) done(); return; }
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) { setVB(to); flushOverlay(); if (done) done(); return; }
     zoomSize = [wrap.clientWidth, wrap.clientHeight];
+    wrap.classList.add('moving'); // 움직이는 동안 그림자 효과를 빼서 크게 확대한 상태에서도 부드럽게
     const step = (t) => { let k = Math.min(1, (t - t0) / ms); k = 1 - Math.pow(1 - k, 3);
-      setVB(from.map((f, i) => f + (to[i] - f) * k)); if (k < 1) anim = requestAnimationFrame(step); else { anim = null; zoomSize = null; if (done) done(); } };
+      setVB(from.map((f, i) => f + (to[i] - f) * k)); if (k < 1) anim = requestAnimationFrame(step); else { anim = null; zoomSize = null; wrap.classList.remove('moving'); flushOverlay(); if (done) done(); } };
     anim = requestAnimationFrame(step);
   }
   // 지역 경계 상자에 맞춰 확대 (화면 비율 유지)
@@ -292,6 +315,7 @@
   // 장소 카드를 열면 카드가 화면 안(칩 줄 아래)에 들어오도록 지도를 살짝 옮긴다
   function fitCard() {
     const pop = overlay.querySelector('.pop'); if (!pop || mobile()) return; // 휴대폰 카드는 화면 아래에 붙어 있다
+    if (overlayFrame) flushOverlay();
     const wr = wrap.getBoundingClientRect(), r = pop.getBoundingClientRect(), top = wr.top + cardTop(), bottom = wr.bottom - 8;
     let dy = 0;
     if (r.top < top) dy = top - r.top; else if (r.bottom > bottom) dy = bottom - r.bottom;
@@ -502,19 +526,27 @@
       L.innerHTML = h; return;
     }
     const r = RM[S.rid];
-    const ps = placesOf(r.id).filter((p) => S.cat === 'all' || p.category === S.cat);
+    if (placeQ.rid !== r.id) placeQ = { rid: r.id, q: '' };
     const cats = [['all', '전체'], ...Object.entries(CAT).map(([k, v]) => [k, v.n])];
     L.innerHTML = `<div class="region-sticky"><button type="button" class="back" data-home>← 전국 지도</button>
       <div class="rcard"><div class="sil">${silhouette(r)}</div>
         <div class="rc-main"><div class="rhead"><h2>${r.name}</h2><span class="pill ${r.status}">${STL[r.status]}</span>${alarmBtn(r)}</div>
         <div class="rsub">${r.sido}</div></div></div>
       ${regionInfo(r)}
-      <div class="tabs" role="tablist">${cats.map(([k, n]) => `<button type="button" class="tab" role="tab" data-cat="${k}" aria-selected="${S.cat === k}">${n}</button>`).join('')}</div></div>
+      <div class="tabs" role="tablist">${cats.map(([k, n]) => `<button type="button" class="tab" role="tab" data-cat="${k}" aria-selected="${S.cat === k}">${n}</button>`).join('')}</div>
+      <label class="place-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><input id="place-q" type="search" placeholder="${r.short} 맛집·카페·관광지 검색 (예: 국밥, 장어)" value="${esc(placeQ.q)}" autocomplete="off" enterkeyhint="search" aria-label="${r.name} 장소 검색"></label></div>
       ${S.cat === 'all' || S.cat === 'spot' ? photoStrip(r) : ''}
-      <p class="ex">${ps.length}곳 · 겹친 장소는 목록에서 선택할 수 있어요.</p>
-      <div>${ps.length ? ps.map((p) => { const open = expandedPlace === p.id, inCart = S.cart.some((c) => c.pid === p.id), url = safeUrl(p.kakao_url); return `<div class="place-row"><div class="place-row-head" data-drag-place="${esc(p.id)}"><button type="button" class="pitem${open ? ' on' : ''}" data-place-expand="${esc(p.id)}" aria-expanded="${open}">${placePhoto(p.id) ? `<img class="pic pic-photo${placePhoto(p.id).nomod ? ' nomod' : ''}" src="${esc(placePhoto(p.id).src)}" alt="" loading="lazy" draggable="false">` : `<span class="pic" style="background:${CAT[p.category].c}" title="${CAT[p.category].n}">${catIcon(p.category)}</span>`}<span><span class="nm">${esc(p.name.replace(r.short + ' ', ''))}</span><span class="sub">${esc(p.price_text)} · ${esc(p.access_text)}</span></span><span class="place-chevron" aria-hidden="true">⌄</span></button><button type="button" class="place-cart${inCart ? ' on' : ''}" data-add="${esc(p.id)}" aria-label="${esc(p.name)} ${inCart ? '장바구니에서 빼기' : '장바구니에 담기'}" aria-pressed="${inCart}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 8h14l-1 11H6L5 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg></button></div>${open ? `<div class="place-details"><p><b>주소</b> ${esc(p.address || p.access_text || '확인 필요')}</p>${p.price == null ? '<p>가격 확인 필요 · 예상 경비에서 제외</p>' : ''}${url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">카카오맵에서 장소 확인 ↗</a>` : ''}</div>` : ''}</div>`; }).join('') : '<p class="empty">등록된 장소가 없습니다.</p>'}</div>`;
+      <div id="place-list">${placeListHTML(r)}</div>`;
   }
-
+  // 지역 장소 검색: 이름·업종(카카오 분류)·메뉴·주소에서 찾는다. 띄어쓰기는 무시
+  let placeQ = { rid: null, q: '' };
+  function placeListHTML(r) {
+    const q = norm(placeQ.q);
+    const ps = placesOf(r.id).filter((p) => (S.cat === 'all' || p.category === S.cat)
+      && (!q || [p.name, p.category_name, p.menu, p.address, CAT[p.category].n].some((v) => norm(v).includes(q))));
+    return `<p class="ex">${q ? `'${esc(placeQ.q.trim())}' 검색 결과 ` : ''}${ps.length}곳 · 겹친 장소는 목록에서 선택할 수 있어요.</p>
+      <div>${ps.length ? ps.map((p) => { const open = expandedPlace === p.id, inCart = S.cart.some((c) => c.pid === p.id), url = safeUrl(p.kakao_url); return `<div class="place-row"><div class="place-row-head" data-drag-place="${esc(p.id)}"><button type="button" class="pitem${open ? ' on' : ''}" data-place-expand="${esc(p.id)}" aria-expanded="${open}">${placePhoto(p.id) ? `<img class="pic pic-photo${placePhoto(p.id).nomod ? ' nomod' : ''}" src="${esc(placePhoto(p.id).src)}" alt="" loading="lazy" draggable="false">` : `<span class="pic" style="background:${CAT[p.category].c}" title="${CAT[p.category].n}">${catIcon(p.category)}</span>`}<span><span class="nm">${esc(p.name.replace(r.short + ' ', ''))}</span><span class="sub">${esc(p.price_text)} · ${esc(p.access_text)}</span></span><span class="place-chevron" aria-hidden="true">⌄</span></button><button type="button" class="place-cart${inCart ? ' on' : ''}" data-add="${esc(p.id)}" aria-label="${esc(p.name)} ${inCart ? '장바구니에서 빼기' : '장바구니에 담기'}" aria-pressed="${inCart}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 8h14l-1 11H6L5 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg></button></div>${open ? `<div class="place-details"><p><b>주소</b> ${esc(p.address || p.access_text || '확인 필요')}</p>${p.price == null ? '<p>가격 확인 필요 · 예상 경비에서 제외</p>' : ''}${url ? `<a href="${url}" target="_blank" rel="noopener noreferrer">카카오맵에서 장소 확인 ↗</a>` : ''}</div>` : ''}</div>`; }).join('') : (q ? '<p class="empty">검색한 장소가 없어요. 다른 낱말로 찾아보세요.</p>' : '<p class="empty">등록된 장소가 없습니다.</p>')}</div>`;
+  }
   /* ───────── 신청 알림: 알림을 켠 지역이 '신청접수중'이 되면 알려 준다 ───────── */
   function alarmBtn(r) {
     const on = !!DB.alarms[r.id], locked = !DB.user; // 여행지 알림은 로그인한 사람만
@@ -545,6 +577,13 @@
   }
 
   /* ───────── 경비 계산 ───────── */
+  // 여행 날짜는 2026-01-01 ~ 2030-12-31 안에서만(직접 입력한 연도도 이 범위로 맞춘다)
+  const DATE_MIN = '2026-01-01', DATE_MAX = '2030-12-31';
+  const clampDate = (v) => (!/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? '' : v < DATE_MIN ? DATE_MIN : v > DATE_MAX ? DATE_MAX : v);
+  function setTripDates(a, b) {
+    const d1 = clampDate(a) || DATE_MIN, d2 = clampDate(b) || d1;
+    $('d1').value = d1; $('d2').value = d2 < d1 ? d1 : d2; $('d2').min = d1;
+  }
   function nights() { const n = Math.round((new Date($('d2').value) - new Date($('d1').value)) / 864e5); return isNaN(n) ? 1 : Math.max(0, n); }
   // 수량 = 인분·잔·매(식당·카페·관광지) / 객실 수(숙박). 담을 때 여행 인원에 맞추고, 장소마다 +/−로 바꾼다(Loc 장바구니 방식)
   const UNIT = { food: '인분', cafe: '잔', spot: '매', stay: '실' };
@@ -585,6 +624,7 @@
 
   /* ───────── 여러 장바구니(Loc): 이름 붙인 장바구니를 여러 개 두고 탭으로 바꾼다. 이 기기에 저장 ───────── */
   const BKEY = 'localo.baskets.v1';
+  const MAX_BASKETS = 5; // 일정표(장바구니)는 5개까지
   const newBasket = (name) => ({ id: uid(), name, cart: [] });
   let BASKETS = [], curBasket = null;
   function loadBaskets() {
@@ -593,7 +633,7 @@
       if (raw && Array.isArray(raw.list)) BASKETS = raw.list.filter((b) => b && b.id && Array.isArray(b.cart)).map((b) => ({
         id: String(b.id), name: String(b.name || '장바구니').slice(0, 30),
         cart: b.cart.filter((c) => c && PM[c.pid]).map((c) => ({ pid: c.pid, qty: Math.max(1, Math.min(99, +c.qty || 1)), date: c.date || '', start: c.start || '', end: c.end || '' })) }));
-      if (raw && raw.d1) { $('d1').value = raw.d1; $('d2').value = raw.d2 || raw.d1; }
+      if (raw && raw.d1) setTripDates(raw.d1, raw.d2 || raw.d1);
       if (raw && raw.people) { S.people = Math.max(1, Math.min(10, +raw.people || 2)); $('pp').textContent = S.people + '명'; }
       if (raw && MODE[raw.mode]) { S.mode = raw.mode; document.querySelectorAll('#mode button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.m === S.mode)); }
       if (!BASKETS.length) BASKETS = [newBasket('1')];
@@ -609,6 +649,7 @@
     if (!quiet) { drawRoute(); renderAll(); }
   }
   function addBasket(name) {
+    if (BASKETS.length >= MAX_BASKETS) { toast(`일정표는 ${MAX_BASKETS}개까지 만들 수 있어요. 안 쓰는 일정표를 지워 주세요`); return null; }
     const b = newBasket(name || String(BASKETS.reduce((m, x) => Math.max(m, +x.name || 0), 0) + 1));
     BASKETS.push(b); useBasket(b.id); return b;
   }
@@ -679,6 +720,7 @@
     const show = S.basket === 'all' ? rids : [S.basket];
     const items = S.cart.filter((c) => show.includes(PM[c.pid].region_id));
     // 장바구니 탭 · 제목
+    $('trip').querySelector('[data-new-basket]').disabled = BASKETS.length >= MAX_BASKETS;
     $('basket-list').innerHTML = BASKETS.map((b) => `<button type="button" data-basket-id="${esc(b.id)}" ${b === curBasket ? 'aria-current="true"' : ''} title="${esc(b.name)}">${esc(b.name)}${b.cart.length ? ` <span class="c num">${b.cart.length}</span>` : ''}</button>`).join('');
     const r0 = S.view === 'region' && RM[S.rid];
     $('trip-destination').hidden = !r0; $('trip-region').textContent = r0 ? r0.name : '';
@@ -846,10 +888,13 @@
     const t = DB.trips.find((x) => x.id === id); if (!t) return;
     // 지금 장바구니가 비었으면 거기에, 아니면 새 장바구니로 불러온다
     const cart = t.cart.filter((c) => PM[c.pid]).map((c) => ({ pid: c.pid, qty: c.who != null ? c.who : c.qty || defaultQty(PM[c.pid]), date: c.date || '', start: c.start || '', end: c.end || '' }));
-    if (S.cart.length) addBasket(t.title); else curBasket.name = t.title;
+    if (S.cart.length && BASKETS.length >= MAX_BASKETS) {
+      if (!window.confirm(`일정표는 ${MAX_BASKETS}개까지예요. 지금 보고 있는 '${curBasket.name}' 일정표를 '${t.title}'(으)로 바꿀까요?`)) return;
+      curBasket.name = t.title;
+    } else if (S.cart.length) addBasket(t.title); else curBasket.name = t.title;
     S.cart.splice(0, S.cart.length, ...cart);
     Object.entries(t.order || {}).forEach(([rid, ids]) => setCourse(rid, ids));
-    $('d1').value = t.d1; $('d2').value = t.d2; S.people = t.people; $('pp').textContent = S.people + '명';
+    setTripDates(t.d1, t.d2); S.people = t.people; $('pp').textContent = S.people + '명';
     S.mode = t.mode; document.querySelectorAll('#mode button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.m === S.mode));
     S.basket = 'all'; S.route = null; renderAll(); openPanel('trip'); toast(`'${t.title}'을 장바구니로 불러왔어요`);
   }
@@ -1039,8 +1084,9 @@
     box.innerHTML = `<div class="top10"><div class="t10h"><b>많이 찾는 지역 TOP 5</b></div>
       <ol class="t10">${top.map((x, i) => `<li><button type="button" data-cs="${x.rid}" aria-pressed="${cFilter === x.rid}"><span class="n num">${i + 1}</span><span class="nm">${RM[x.rid].name}</span><small>${RM[x.rid].sido}</small></button></li>`).join('')}</ol></div>`;
   }
-  function pickRegion(rid) {
-    if (rid !== 'all') bumpSearch(rid);
+  // 검색해서 고른 지역만 '많이 찾는 지역' 횟수에 센다(순위표를 누른 것은 세지 않는다 — 누를 때마다 순위가 바뀌지 않게)
+  function pickRegion(rid, searched) {
+    if (rid !== 'all' && searched) bumpSearch(rid);
     cFilter = rid; cq = ''; renderCommunity();
   }
 
@@ -1191,6 +1237,40 @@
     $('left').scrollTop = 0;
     record();
   }
+  // 입력한 말에서 데이터에 있는 지역과 장소를 찾아 보여 준다.
+  const promptCard = $('prompt-card'), promptQuery = $('travel-query'), promptStatus = $('prompt-status'), promptResults = $('prompt-results');
+  $('prompt-close').addEventListener('click', () => { promptCard.hidden = true; $('prompt-reopen').hidden = false; });
+  $('prompt-reopen').addEventListener('click', () => { promptCard.hidden = false; $('prompt-reopen').hidden = true; promptQuery.focus(); });
+  $('travel-prompt').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const q = promptQuery.value.trim();
+    if (!q) { promptStatus.textContent = '원하는 여행을 먼저 입력해 주세요.'; promptQuery.focus(); return; }
+    const region = R.find((r) => q.includes(r.name) || (r.short.length > 1 && q.includes(r.short)));
+    const category = /카페|커피|디저트/.test(q) ? 'cafe' : /식당|음식|맛집|먹|밥/.test(q) ? 'food' : /숙소|숙박|호텔|펜션/.test(q) ? 'stay' : /관광|명소|구경/.test(q) ? 'spot' : null;
+    const pool = Object.values(PM).filter((p) => (!region || p.region_id === region.id) && (!category || p.category === category));
+    const named = pool.filter((p) => q.includes(p.name));
+    const matches = (named.length ? named : pool).slice(0, 4);
+    if (!region && !category && !named.length) {
+      promptStatus.textContent = '지역 이름이나 음식, 카페 같은 키워드를 함께 적어주세요.'; promptResults.innerHTML = ''; return;
+    }
+    promptStatus.textContent = matches.length ? `${region ? region.name + ' ' : ''}${category ? CAT[category].n + ' ' : ''}데이터에서 찾았어요. 장소를 선택하면 지역 지도가 열려요.` : '조건에 맞는 장소 데이터가 아직 없어요. 다른 지역이나 종류를 입력해 보세요.';
+    promptResults.innerHTML = matches.map((p) => `<button type="button" data-prompt-region="${esc(p.region_id)}"><b>${esc(p.name)}</b><span>${esc(RM[p.region_id].name)} · ${esc(CAT[p.category]?.n || '장소')}${p.price_text ? ' · ' + esc(p.price_text) : ''}</span></button>`).join('');
+  });
+  promptResults.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-prompt-region]');
+    if (!button) return;
+    promptCard.hidden = true; $('prompt-reopen').hidden = false; openRegion(button.dataset.promptRegion);
+  });
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  $('prompt-mic').addEventListener('click', () => {
+    if (!SpeechRecognition) { promptStatus.textContent = '이 브라우저는 음성 입력을 지원하지 않아요. 직접 입력해 주세요.'; return; }
+    const recognition = new SpeechRecognition(); recognition.lang = 'ko-KR'; recognition.interimResults = false;
+    $('prompt-mic').disabled = true; promptStatus.textContent = '듣고 있어요. 원하는 여행을 말씀해 주세요.';
+    recognition.onresult = (event) => { promptQuery.value = event.results[0][0].transcript; promptStatus.textContent = '인식한 내용을 확인하고 찾아보기를 눌러주세요.'; };
+    recognition.onerror = () => { promptStatus.textContent = '음성을 인식하지 못했어요. 마이크 권한을 확인하거나 직접 입력해 주세요.'; };
+    recognition.onend = () => { $('prompt-mic').disabled = false; };
+    try { recognition.start(); } catch (error) { $('prompt-mic').disabled = false; promptStatus.textContent = '음성 입력을 시작하지 못했어요. 직접 입력해 주세요.'; }
+  });
   // 전국 지도(메인)로 돌아올 때마다 ㄹㅋ 마크가 한반도로 바뀌는 인트로를 다시 보여 준다
   function goHome() { stopZoom(); S.view = 'all'; S.rid = null; S.pid = null; vb = VB0.slice(); svg.setAttribute('viewBox', vb.join(' ')); renderAll(); playIntro(); record(); }
 
@@ -1440,7 +1520,7 @@
     if (d.qty) { const c = S.cart.find((c) => c.pid === d.qty); c.qty = Math.max(1, Math.min(99, c.qty + +d.d)); renderStack(); return; }
     if (d.move) return; // 일정 순서 버튼은 위 끌기 모듈이 처리
     if (t.hasAttribute('data-autosort')) { const rid = courseRid(); setCourse(rid, shortestOrder(courseIds(rid))); if (S.route) S.route = courseIds(rid); drawRoute(); renderStack(); renderRoute(); renderOverlay(); return toast('가까운 순으로 정렬했어요'); }
-    if (t.hasAttribute('data-new-basket')) { addBasket(); return toast(`'${curBasket.name}' 장바구니를 만들었어요`); }
+    if (t.hasAttribute('data-new-basket')) { if (addBasket()) toast(`'${curBasket.name}' 장바구니를 만들었어요`); return; }
     if (d.basketId) return useBasket(d.basketId);
     if (d.delBasket) return deleteBasket(d.delBasket);
     if (t.hasAttribute('data-rename-basket')) { renaming = true; renderStack(); const i = $('basket-name'); i.focus(); i.select(); return; }
@@ -1458,7 +1538,7 @@
     if (t.hasAttribute('data-logout')) { if (CLOUD) { CLOUD.signOut(); return; } DB.user = null; save(); renderMy(); renderLeft(); return toast('로그아웃했어요'); }
     if (t.hasAttribute('data-write')) { if (!writing && !needLogin('글쓰기')) return; if (!writing && !DB.user.name) { openPanel('my'); return toast('닉네임을 먼저 정해 주세요'); } writing = !writing; if (!writing) clearDraft(); return renderCommunity(); }
     if (t.hasAttribute('data-post')) return postArticle(t);
-    if (d.cs) return pickRegion(d.cs);
+    if (d.cs) return pickRegion(d.cs, !!t.closest('.shits'));
     if (d.openPost) { opened[d.openPost] = !opened[d.openPost]; return renderCommunity(); }
     if (d.draftRm) { const [x] = draft.splice(+d.draftRm, 1); if (x) URL.revokeObjectURL(x.url); return renderDraft(); }
     if (d.like) {
@@ -1489,15 +1569,18 @@
   });
   // 커뮤니티 검색창: 글자를 칠 때마다 결과만 다시 그린다(입력창은 그대로 두어 포커스 유지)
   document.addEventListener('input', (e) => { if (e.target.id === 'cq') { cq = e.target.value; renderSearch(); } });
+  // 지역 장소 검색: 목록만 다시 그린다(입력창 포커스 유지)
+  document.addEventListener('input', (e) => { if (e.target.id === 'place-q' && S.view === 'region') { placeQ.q = e.target.value; $('place-list').innerHTML = placeListHTML(RM[S.rid]); } });
   document.addEventListener('keydown', (e) => {
     if (e.target.id === 'basket-name') { if (e.key === 'Enter') renameBasket(e.target.value); if (e.key === 'Escape') { renaming = false; renderStack(); } }
   });
   document.addEventListener('focusout', (e) => { if (e.target.id === 'basket-name' && !(e.relatedTarget && e.relatedTarget.hasAttribute('data-rename-done'))) renameBasket(e.target.value); });
-  document.addEventListener('keydown', (e) => { if (e.target.id === 'cq' && e.key === 'Enter') { const h = R.filter(matchQ(cq.trim())); if (cq.trim() && h.length) pickRegion((h.find((r) => norm(r.name) === norm(cq) || norm(r.short) === norm(cq)) || h[0]).id); } });
+  document.addEventListener('keydown', (e) => { if (e.target.id === 'cq' && e.key === 'Enter') { const h = R.filter(matchQ(cq.trim())); if (cq.trim() && h.length) pickRegion((h.find((r) => norm(r.name) === norm(cq) || norm(r.short) === norm(cq)) || h[0]).id, true); } });
   document.addEventListener('change', (e) => { if (e.target.id === 'pFile' && e.target.files.length) addPhotos(e.target.files); });
   ['d1', 'd2'].forEach((id) => $(id).addEventListener('change', () => {
-    if ($('d2').value < $('d1').value) $('d2').value = $('d1').value;
-    $('d2').min = $('d1').value;
+    const typed = $(id).value;
+    setTripDates($('d1').value, $('d2').value);
+    if (typed && clampDate(typed) !== typed) toast('여행 날짜는 2026년부터 2030년까지 고를 수 있어요');
     S.cart.forEach((c) => { if (c.date && (c.date < $('d1').value || c.date > $('d2').value)) c.date = ''; });
     renderStack(); renderRoute();
   }));

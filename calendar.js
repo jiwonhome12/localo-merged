@@ -31,8 +31,13 @@ const festivalCalendar = (() => {
   const koreaDateFormat = new Intl.DateTimeFormat('en', {
     year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Seoul',
   });
+  // 볼 수 있는 기간: 서비스 첫해 1월 ~ 2030년 12월(끝없이 과거·미래로 넘어가지 않게)
+  const MIN_YEAR = 2026, MAX_YEAR = 2030;
+  const MIN_MONTH = Date.UTC(MIN_YEAR, 0, 1), MAX_MONTH = Date.UTC(MAX_YEAR, 11, 1);
+  const clampMonth = (date) => new Date(Math.max(MIN_MONTH, Math.min(MAX_MONTH, date.getTime())));
+  const inRange = (iso) => iso >= MIN_YEAR + '-01-01' && iso <= MAX_YEAR + '-12-31';
   let selectedDate = todayInKorea();
-  let month = parseDate(selectedDate.slice(0, 7) + '-01');
+  let month = clampMonth(parseDate(selectedDate.slice(0, 7) + '-01'));
   const favoriteKey = 'localo.favoriteDates.v1';
   const favorites = loadFavorites();
   const bookmarkIcon = '<svg viewBox="0 0 16 20" aria-hidden="true"><path d="M2 2h12v15l-6-4-6 4z"/></svg>';
@@ -181,13 +186,14 @@ const festivalCalendar = (() => {
         <div class="calendar-binding" aria-hidden="true">${'<i></i>'.repeat(35)}</div>
         <header class="calendar-header">
           <div class="calendar-toolbar">
-            <span class="calendar-year" id="calendar-year"></span>
+            <label class="calendar-year"><span class="sr-only">연도 선택</span><select id="calendar-year" aria-label="연도 선택">${
+              Array.from({ length: MAX_YEAR - MIN_YEAR + 1 }, (_, i) => `<option value="${MIN_YEAR + i}">${MIN_YEAR + i}년</option>`).join('')}</select></label>
             <div class="calendar-month">
               <button type="button" data-calendar-action="previous" aria-label="이전 달"><span class="calendar-chevron" aria-hidden="true"></span></button>
               <h2 id="calendar-month-name" aria-live="polite" aria-atomic="true"></h2>
               <button type="button" data-calendar-action="next" aria-label="다음 달"><span class="calendar-chevron next" aria-hidden="true"></span></button>
             </div>
-            <button type="button" class="chip calendar-today" data-calendar-action="today">오늘</button>
+            <button type="button" class="chip calendar-today" data-calendar-action="today" title="오늘 날짜로 돌아가기">오늘로</button>
           </div>
           <div class="calendar-filters">
             <label class="calendar-region">지역 <select id="calendar-region">${regionOptions()}</select></label>
@@ -333,7 +339,7 @@ const festivalCalendar = (() => {
         if (plans.length) labels.push('저장한 여행 ' + plans.map((plan) => plan.name).join(', '));
         if (favorite) labels.push('찜한 날');
         const classes = ['calendar-day', outside && 'is-outside', (canApply || canTravel) && 'is-available', canTravel && 'can-travel', events.length && 'has-event'];
-        return `<button type="button" class="${classes.filter(Boolean).join(' ')}" data-day="${date}" data-plan-lanes="${laneCount}" tabindex="${date === selectedDate ? 0 : -1}"
+        return `<button type="button" class="${classes.filter(Boolean).join(' ')}" data-day="${date}" data-plan-lanes="${laneCount}" ${inRange(date) ? '' : 'disabled'} tabindex="${date === selectedDate ? 0 : -1}"
           aria-label="${escapeText(labels.join(', '))}"
           aria-pressed="${date === selectedDate}" ${date === today ? 'aria-current="date"' : ''}>
           <span class="calendar-date-line" aria-hidden="true"><span class="calendar-day-number">${day}</span>
@@ -344,7 +350,9 @@ const festivalCalendar = (() => {
             `<span class="calendar-start ${type}">${openingIcon(type)}<span class="calendar-start-text">${region}<span class="calendar-start-category"> ${category}<span class="calendar-start-verb"> ${verb}</span></span></span></span>`).join('')}</span>` : ''}
         </button>`;
       };
-      root.querySelector('#calendar-year').textContent = year + '년';
+      root.querySelector('#calendar-year').value = String(year);
+      root.querySelector('[data-calendar-action="previous"]').disabled = month.getTime() <= MIN_MONTH;
+      root.querySelector('[data-calendar-action="next"]').disabled = month.getTime() >= MAX_MONTH;
       root.querySelector('#calendar-month-name').innerHTML = `${monthIndex + 1}<span>월</span>`;
       const weeks = [];
       for (let i = 0; i < cellCount; i += 7) weeks.push(renderWeek(cells.slice(i, i + 7), renderCell));
@@ -388,12 +396,20 @@ const festivalCalendar = (() => {
       const previousMonth = month.getTime();
       if (action === 'today') {
         selectedDate = todayInKorea();
-        month = parseDate(selectedDate.slice(0, 7) + '-01');
+        month = clampMonth(parseDate(selectedDate.slice(0, 7) + '-01'));
       } else {
         const offset = action === 'previous' ? -1 : 1;
-        month = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + offset, 1));
+        month = clampMonth(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + offset, 1)));
+        if (month.getTime() === previousMonth) return;
         selectedDate = isoDate(month);
       }
+      renderMonth(Math.sign(month.getTime() - previousMonth));
+    });
+    // 연도 바꾸기: 같은 달의 다른 해로 이동
+    root.querySelector('#calendar-year').addEventListener('change', (event) => {
+      const previousMonth = month.getTime();
+      month = clampMonth(new Date(Date.UTC(+event.target.value, month.getUTCMonth(), 1)));
+      selectedDate = isoDate(month);
       renderMonth(Math.sign(month.getTime() - previousMonth));
     });
 
@@ -411,7 +427,7 @@ const festivalCalendar = (() => {
 
     grid.addEventListener('click', (event) => {
       const button = event.target.closest('[data-day]');
-      if (!button) return;
+      if (!button || !inRange(button.dataset.day)) return;
       hideTooltip();
       const sites = [...new Set((days.get(button.dataset.day) || []).map((item) => applicationSite(item, button.dataset.day)).filter(Boolean))];
       if (sites.length === 1) {
@@ -468,6 +484,7 @@ const festivalCalendar = (() => {
       const next = parseDate(event.target.dataset.day);
       next.setUTCDate(next.getUTCDate() + offset);
       const nextDate = isoDate(next);
+      if (!inRange(nextDate)) return;
       if (next.getUTCMonth() !== month.getUTCMonth()) {
         selectedDate = nextDate;
         month = parseDate(nextDate.slice(0, 7) + '-01');
