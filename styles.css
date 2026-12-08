@@ -1079,3 +1079,8 @@ body.zoomed .target.sel{stroke:var(--mulberry);stroke-width:2.2px;filter:drop-sh
   body .target,body.zoomed .target.sel,.morph{filter:none!important}
   body.zoomed .target.sel{stroke-width:2.6px}
 }
+/* 손가락으로 지도를 끄는 동안: 다시 그리지 않고 그려 둔 지도·핀 층만 GPU로 옮긴다 */
+.ov-move{position:absolute;inset:0;pointer-events:none;transform-origin:0 0}
+.map-svg{transform-origin:0 0}
+.mapwrap.gesturing .map-svg,.mapwrap.gesturing .ov-move{will-change:transform}
+.mapwrap.gesturing .marker{transition:none}

@@ -104,14 +104,38 @@
   }
   // 지도 영역은 바로 바꾸고, 지도 위 HTML(핀·라벨) 배치는 한 화면(프레임)에 한 번만 한다 — 끌기·휠·두 손가락 확대가 빠르게 이어져도 버벅이지 않게
   let overlayFrame = 0;
+  // vbDrawn = 실제로 그려 둔 지도 영역. 손가락으로 끄는 동안(gesture)에는 다시 그리지 않고
+  // 그려 둔 지도와 핀 층을 CSS transform 으로만 옮긴다(휴대폰 GPU가 처리 → 끊김 없음). 손을 떼면 한 번 다시 그린다.
+  let vbDrawn = vb.slice(), gesture = false;
   function setVB(v) {
-    vb = v; svg.setAttribute('viewBox', v.join(' '));
+    vb = v;
+    if (gesture) return previewVB();
+    vbDrawn = v.slice(); svg.setAttribute('viewBox', v.join(' '));
     if (!overlayFrame) overlayFrame = requestAnimationFrame(flushOverlay);
+  }
+  // 그려 둔 영역(vbDrawn) → 지금 영역(vb) 으로 가는 이동·배율을 화면 좌표(px)로 계산해 transform 으로 적용
+  function previewVB() {
+    const W = wrap.clientWidth, H = wrap.clientHeight, k = Math.min(W / vbDrawn[2], H / vbDrawn[3]);
+    const s = vbDrawn[2] / vb[2], ox = (W - vbDrawn[2] * k) / 2, oy = (H - vbDrawn[3] * k) / 2;
+    const tx = ox * (1 - s) + (vbDrawn[0] - vb[0]) * k * s, ty = oy * (1 - s) + (vbDrawn[1] - vb[1]) * k * s;
+    const t = `translate3d(${tx}px,${ty}px,0) scale(${s})`;
+    svg.style.transform = t; const m = overlay.querySelector('.ov-move'); if (m) m.style.transform = t;
+    showZoom();
+  }
+  function startGesture() {
+    if (gesture) return;
+    flushOverlay(); gesture = true; wrap.classList.add('gesturing');
+  }
+  function endGesture() {
+    if (!gesture) return;
+    gesture = false; wrap.classList.remove('gesturing');
+    svg.style.transform = ''; const m = overlay.querySelector('.ov-move'); if (m) m.style.transform = '';
+    setVB(vb); flushOverlay(); // 같은 순간에 다시 그려 깜빡임 없이 이어진다
   }
   // 미뤄 둔 배치를 지금 끝낸다(배치된 위치를 읽기 전에)
   function flushOverlay() { cancelAnimationFrame(overlayFrame); overlayFrame = 0; placeOverlay(); showZoom(); }
   let anim = null, zoomSize = null;
-  function stopZoom() { cancelAnimationFrame(anim); anim = null; zoomSize = null; wrap.classList.remove('moving'); }
+  function stopZoom() { endGesture(); cancelAnimationFrame(anim); anim = null; zoomSize = null; wrap.classList.remove('moving'); }
   function animateVB(to, ms = 650, done) {
     stopZoom(); stopIntro();
     const from = vb.slice(), t0 = performance.now();
@@ -147,7 +171,11 @@
 
   }
   // 화면 좌표 → 지도 좌표
-  function svgPt(cx, cy) { const m = svg.getScreenCTM(); if (!m) return [vb[0] + vb[2] / 2, vb[1] + vb[3] / 2]; const p = new DOMPoint(cx, cy).matrixTransform(m.inverse()); return [p.x, p.y]; }
+  function svgPt(cx, cy) {
+    const r = wrap.getBoundingClientRect(), k = Math.min(r.width / vb[2], r.height / vb[3]);
+    if (!k) return [vb[0] + vb[2] / 2, vb[1] + vb[3] / 2];
+    return [vb[0] + (cx - r.left - (r.width - vb[2] * k) / 2) / k, vb[1] + (cy - r.top - (r.height - vb[3] * k) / 2) / k];
+  }
   // 지도가 화면 밖으로 사라지지 않게: 보이는 가운데가 기준 지도 안에 있게 한다
   // 지도를 마음대로 옮기되, 기준 지도가 화면에서 완전히 사라지지는 않게(보이는 크기의 절반만큼 바깥까지 허용)
   function clampVB(v) {
@@ -163,11 +191,12 @@
     let to;
     if (nz <= 1.0005) to = baseVB().slice(); // 원래 크기로 돌아오면 처음 자리로
     else { const [ax, ay] = svgPt(cx, cy); to = clampVB([ax - (ax - vb[0]) / f, ay - (ay - vb[1]) / f, vb[2] / f, vb[3] / f]); }
-    if (animate) animateVB(to, 260); else { stopZoom(); stopIntro(); setVB(to); }
+    if (animate) animateVB(to, 260); else { if (gesture) { cancelAnimationFrame(anim); anim = null; } else stopZoom(); stopIntro(); setVB(to); }
   }
   function panBy(dx, dy) {
     const s = Math.min(wrap.clientWidth / vb[2], wrap.clientHeight / vb[3]);
-    stopZoom(); setVB(clampVB([vb[0] - dx / s, vb[1] - dy / s, vb[2], vb[3]]));
+    if (gesture) { cancelAnimationFrame(anim); anim = null; } else stopZoom();
+    setVB(clampVB([vb[0] - dx / s, vb[1] - dy / s, vb[2], vb[3]]));
   }
   // 휠: Ctrl(트랙패드 오므리기 포함)은 확대·축소, 확대한 상태의 일반 휠은 이동
   wrap.addEventListener('wheel', (e) => {
@@ -210,19 +239,21 @@
     if (touches.has(e.pointerId)) touches.set(e.pointerId, [e.clientX, e.clientY]);
     if (pinch && touches.size === 2) {
       const [a, b] = [...touches.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]);
-      if (pinch.d > 0 && Math.abs(d - pinch.d) > 1) { zoomAt(d / pinch.d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); pinch.d = d; panMoved = true; }
+      if (pinch.d > 0 && Math.abs(d - pinch.d) > 1) { startGesture(); zoomAt(d / pinch.d, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2); pinch.d = d; panMoved = true; }
       return;
     }
     if (!pan || pan.id !== e.pointerId) return;
     const dx = e.clientX - pan.x, dy = e.clientY - pan.y;
     if (!panMoved && Math.hypot(dx, dy) < 5) return;
     if (!panMoved) { panMoved = true; wrap.classList.add('panning'); try { wrap.setPointerCapture(e.pointerId); } catch (_) { /* 일부 브라우저 */ } }
+    if (e.pointerType === 'touch') startGesture();
     panBy(dx, dy); pan.x = e.clientX; pan.y = e.clientY;
   });
   const endPan = (e) => {
     touches.delete(e.pointerId);
     if (touches.size < 2) pinch = null;
     if (pan && pan.id === e.pointerId) { pan = null; wrap.classList.remove('panning'); }
+    if (!touches.size) endGesture(); // 손가락을 모두 떼면 한 번 다시 그린다
   };
   ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => wrap.addEventListener(t, endPan));
   wrap.addEventListener('click', (e) => {
@@ -263,9 +294,10 @@
         const ord = S.route ? S.route.indexOf(p.id) : -1;
         h += `<button type="button" class="marker hit${S.pid === p.id ? ' on' : ''}${inCart ? ' in-cart' : ''}" data-p="${p.id}" aria-label="${esc(p.name)}">${ord >= 0 ? `<span class="ord">${ord + 1}</span>` : ''}<span class="mk" style="color:${CAT[p.category].c}" title="${CAT[p.category].n}">${catIcon(p.category)}</span><span class="ml">${esc(p.name.replace(r.short + ' ', ''))}</span>${placePhoto(p.id) && S.pid !== p.id ? `<span class="place-preview" data-drag-place="${p.id}"><img src="${esc(placePhoto(p.id).src)}" alt="" draggable="false" loading="lazy"><span>${esc(p.name.replace(r.short + ' ', ''))}</span></span>` : ''}</button>`;
       });
-      if (S.pid) h += popHTML(PM[S.pid]);
     }
-    overlay.innerHTML = h;
+    // 지도와 함께 움직이는 층(.ov-move)과 장소 카드(.pop)를 나눈다 — 휴대폰 카드는 화면에 고정돼 있어 같이 움직이면 안 된다
+    overlay.innerHTML = `<div class="ov-move">${h}</div>` + (S.view !== 'all' && S.pid ? popHTML(PM[S.pid]) : '');
+    if (gesture) previewVB();
     if (S.view === 'all') overlay.querySelectorAll('.pin').forEach((b) => { pinW[b.dataset.r] = b.offsetWidth; });
     else overlay.querySelectorAll('.marker').forEach((b) => { if (!(b.dataset.p in markW)) markW[b.dataset.p] = b.offsetWidth; });
     placeOverlay();
@@ -274,7 +306,7 @@
   // 넓은 화면: 밀어내고 많이 움직인 라벨은 지시선. 휴대폰: 제자리 근처에 자리가 없으면 점(작은 버튼)으로 접고, 확대하면 다시 펼친다
   const PIN_RANK = { open: 0, soon: 1, closed: 2 };
   function layoutPins() {
-    const W = wrap.clientWidth, H = wrap.clientHeight, proj = projection(vb, W, H);
+    const W = wrap.clientWidth, H = wrap.clientHeight, proj = projection(vbDrawn, W, H);
     const ids = [...overlay.querySelectorAll('.pin')].map((b) => b.dataset.r);
     const top = mobile() ? 64 : 60, bottom = H - (mobile() ? 12 : 40);
     pinMini = new Set(); pinOffsets = {};
@@ -339,7 +371,7 @@
   }
   function placeOverlay() {
     // DOM 읽기를 위치 쓰기보다 먼저 끝낸다(지역명 약 250개 + 장소 마커 약 180개).
-    const w = wrap.clientWidth, h = wrap.clientHeight, proj = projection(vb, w, h);
+    const w = wrap.clientWidth, h = wrap.clientHeight, proj = projection(vbDrawn, w, h);
     const pop = overlay.querySelector('.pop');
     const pw = pop ? pop.offsetWidth : 0, ph = pop ? pop.offsetHeight : 0;
     const L = overlay.querySelector('#leaders'); let lines = '';
@@ -1272,7 +1304,7 @@
     try { recognition.start(); } catch (error) { $('prompt-mic').disabled = false; promptStatus.textContent = '음성 입력을 시작하지 못했어요. 직접 입력해 주세요.'; }
   });
   // 전국 지도(메인)로 돌아올 때마다 ㄹㅋ 마크가 한반도로 바뀌는 인트로를 다시 보여 준다
-  function goHome() { stopZoom(); S.view = 'all'; S.rid = null; S.pid = null; vb = VB0.slice(); svg.setAttribute('viewBox', vb.join(' ')); renderAll(); playIntro(); record(); }
+  function goHome() { stopZoom(); S.view = 'all'; S.rid = null; S.pid = null; setVB(VB0.slice()); renderAll(); playIntro(); record(); }
 
   /* ───────── 화면 기록: 로고·뒤로가기 제스처로 직전 화면 복원 ───────── */
   let restoring = false;
@@ -1634,7 +1666,7 @@
   }
   function playIntro() {
     stopZoom(); stopIntro();
-    if (S.view !== 'all') { S.view = 'all'; S.rid = null; S.pid = null; vb = VB0.slice(); svg.setAttribute('viewBox', vb.join(' ')); renderAll(); }
+    if (S.view !== 'all') { S.view = 'all'; S.rid = null; S.pid = null; setVB(VB0.slice()); renderAll(); }
     wrap.classList.remove('intro'); void wrap.offsetWidth; wrap.classList.add('intro');
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (reduce || !window.flubber) { morph.setAttribute('d', ''); layers.forEach((l) => (l.style.opacity = 1)); wrap.classList.remove('intro'); return; }
