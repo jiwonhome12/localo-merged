@@ -30,6 +30,11 @@
       sb.auth.onAuthStateChange((_e, session) => { me = session ? session.user.id : null; cb(session ? session.user : null); });
     },
     async session() { const { data } = await sb.auth.getSession(); me = data.session ? data.session.user.id : null; return data.session ? data.session.user : null; },
+    // 간편 로그인(google · kakao · apple): 제공자 로그인 화면에 다녀와 지금 보던 페이지로 돌아온다
+    // 대시보드 Authentication → Sign In / Providers 에서 해당 제공자를 켜야 동작한다
+    async signInWith(provider) {
+      must(await sb.auth.signInWithOAuth({ provider, options: { redirectTo: location.href.replace(/[?#].*$/, '') } }));
+    },
     // 이메일로 로그인 링크 보내기. 링크를 누르면 첫 화면(index.html)으로 돌아와 로그인된다
     async sendLink(email) {
       must(await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: back() } }));
@@ -56,8 +61,8 @@
       const code = q.get('error_code') || q.get('error');
       if (!code) return '';
       history.replaceState(null, '', location.pathname);
-      if (/expired/.test(code)) return '로그인 링크가 만료됐거나 이미 사용됐어요. 일부 메일 서비스는 보안 검사로 링크를 미리 열어 버려요. 메일 속 숫자 코드로 로그인해 주세요.';
-      return '로그인 링크를 확인하지 못했어요(' + code + '). 메일 속 숫자 코드로 로그인해 주세요.';
+      if (/access_denied/.test(code)) return '로그인을 취소했어요. 다시 시도해 주세요.';
+      return '로그인하지 못했어요(' + code + '). 잠시 후 다시 시도해 주세요.';
     },
     async signOut() { await sb.auth.signOut(); me = null; },
     async profile() { return must(await sb.from('profiles').select('nickname, created_at').eq('id', me).maybeSingle()); },

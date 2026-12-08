@@ -863,16 +863,9 @@
         ${!CLOUD ? `<label class="fld"><span>닉네임</span><input id="loginName" maxlength="12" placeholder="예: 거창여행자" autocomplete="nickname"></label>
         <button type="button" class="btn" data-login>시작하기</button>
         <p class="fine">서버에 연결하지 못해 이 기기에만 저장하는 시제품 로그인으로 동작해요.</p>`
-        : linkSent ? `<div class="sent"><b>메일을 보냈어요</b><span>${esc(linkSent)}</span>메일 속 <b>숫자 코드</b>를 아래에 넣거나, 이 컴퓨터에서 <b>로그인 링크</b>를 누르세요. 메일이 안 보이면 스팸함도 확인해 주세요.</div>
-        <label class="fld"><span>메일 속 숫자 코드</span><input id="loginCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456"></label>
-        <button type="button" class="btn" data-code-login>코드로 로그인</button>
-        <button type="button" class="btn3" data-relink>다른 이메일로 받기</button>`
         : `${loginErr ? `<div class="lerr">${esc(loginErr)}</div>` : ''}
-        <label class="fld"><span>이메일</span><input id="loginEmail" type="email" inputmode="email" placeholder="you@example.com" autocomplete="email"></label>
-        <label class="fld"><span>비밀번호 (6자 이상)</span><input id="loginPw" type="password" autocomplete="current-password" placeholder="••••••"></label>
-        <button type="button" class="btn" data-pw-login>로그인</button>
-        <button type="button" class="btn3" data-pw-signup>처음이에요 · 가입하기</button>
-        <button type="button" class="link small" data-email-login>비밀번호 없이 메일 링크로 로그인</button>`}</div>`;
+        <div class="social">${SOCIAL.map((k) => `<button type="button" class="sbtn ${k}" data-social="${k}">${SOCIAL_UI[k].icon}<span>${SOCIAL_UI[k].label}로 계속하기</span></button>`).join('')}</div>
+        <p class="fine">처음이면 자동으로 가입돼요.</p>`}</div>`;
       return;
     }
     if (!DB.user.name) { // 첫 로그인: 닉네임 정하기
@@ -894,50 +887,21 @@
   }
 
   /* ───────── Supabase 로그인·동기화 ───────── */
-  let linkSent = '', loginErr = CLOUD ? CLOUD.linkError() : '';
-  async function codeLogin(btn) {
-    const code = ($('loginCode').value || '').replace(/\D/g, '');
-    if (code.length < 6) { toast('메일 속 숫자 코드를 넣어 주세요'); return $('loginCode').focus(); }
-    btn.disabled = true; btn.textContent = '확인 중…';
-    try { await CLOUD.verifyCode(linkSent, code); }
-    catch (e) { console.warn(e); btn.disabled = false; btn.textContent = '코드로 로그인';
-      toast(/expired|invalid/i.test(e.message || '') ? '코드가 틀렸거나 만료됐어요. 최근 메일의 코드인지 확인해 주세요' : '로그인하지 못했어요. 잠시 후 다시 해 주세요'); }
+  let loginErr = CLOUD ? CLOUD.linkError() : '';
+  // 간편 로그인 버튼: Supabase 대시보드에서 제공자를 켠 뒤 여기 목록에 추가한다(예: ['google', 'kakao', 'apple'])
+  const SOCIAL = ['google', 'kakao'];
+  const SOCIAL_UI = {
+    google: { label: 'Google', icon: '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.6l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.3 13.7 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.6 5.9c4.4-4.1 7-10.1 7-17.6z"/><path fill="#FBBC05" d="M10.4 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.3.8-4.7l-7.8-6C.9 16.6 0 20.2 0 24s.9 7.4 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.3 0-11.7-4.2-13.6-10l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg>' },
+    kakao: { label: '카카오', icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#000" d="M12 3C6.5 3 2 6.6 2 11c0 2.8 1.9 5.3 4.7 6.7l-1 3.6c-.1.3.3.6.6.4l4.2-2.8c.5.1 1 .1 1.5.1 5.5 0 10-3.6 10-8S17.5 3 12 3z"/></svg>' },
+    apple: { label: 'Apple', icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M16.4 12.6c0-2.5 2-3.7 2.1-3.8-1.2-1.7-3-1.9-3.6-2-1.5-.2-3 .9-3.8.9-.8 0-2-.9-3.3-.9-1.7 0-3.3 1-4.2 2.5-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9 0 0-2.9-1.1-2.9-4.1zM13.9 5.1c.7-.8 1.2-2 1-3.1-1 0-2.2.7-2.9 1.5-.6.7-1.2 1.9-1 3 1.1.1 2.2-.6 2.9-1.4z"/></svg>' },
+  };
+  async function socialLogin(btn, provider) {
+    btn.disabled = true;
+    try { await CLOUD.signInWith(provider); } // 성공하면 제공자 로그인 화면으로 넘어간다
+    catch (e) { console.warn(e); btn.disabled = false;
+      toast(/not enabled|Unsupported provider/i.test(e.message || '') ? `${SOCIAL_UI[provider].label} 로그인이 아직 준비 중이에요` : '로그인하지 못했어요 · ' + (e.message || '네트워크 오류')); }
   }
-  async function pwAuth(btn, signup) {
-    const email = ($('loginEmail').value || '').trim(), pw = $('loginPw').value || '';
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('이메일 주소를 확인해 주세요'); return $('loginEmail').focus(); }
-    if (pw.length < 6) { toast('비밀번호는 6자 이상이에요'); return $('loginPw').focus(); }
-    const label = btn.textContent; btn.disabled = true; btn.textContent = signup ? '가입하는 중…' : '로그인 중…';
-    try {
-      if (signup) {
-        const r = await CLOUD.signUp(email, pw);
-        if (r.needConfirm) { linkSent = email; loginErr = ''; renderMy(); toast('인증 메일을 보냈어요. 메일 속 숫자 코드를 넣으면 가입이 끝나요'); setTimeout(() => $('loginCode') && $('loginCode').focus(), 50); return; }
-      } else await CLOUD.signIn(email, pw);
-    } catch (e) {
-      console.warn(e); btn.disabled = false; btn.textContent = label;
-      const m = e.message || '';
-      if (!signup && /not confirmed/i.test(m)) { // 가입 확인을 안 끝낸 계정: 확인 메일을 다시 보내고 코드 입력 화면으로
-        try { await CLOUD.resendConfirm(email); linkSent = email; loginErr = ''; renderMy(); return toast('가입 확인이 아직 안 끝났어요. 확인 메일을 다시 보냈어요'); }
-        catch (e2) { console.warn(e2); return toast('가입 확인 메일의 링크를 먼저 눌러 주세요 · ' + (e2.message || '')); }
-      }
-      toast(/Invalid login/i.test(m) ? '이메일 또는 비밀번호가 맞지 않아요. 처음이면 가입하기를 눌러 주세요'
-        : /already registered|already been registered/i.test(m) ? '이미 가입한 이메일이에요. 로그인을 눌러 주세요'
-        : /not confirmed/i.test(m) ? '가입 확인 메일의 링크를 먼저 눌러 주세요'
-        : /not authorized/i.test(m) ? '이 주소로는 확인 메일을 보낼 수 없어요(서버 메일 설정 필요)'
-        : /rate|seconds/i.test(m) ? '메일·시도 횟수 제한에 걸렸어요. 잠시 후 다시 해 주세요'
-        : /password/i.test(m) ? '비밀번호가 너무 약해요. 더 길게 만들어 주세요' : '로그인하지 못했어요 · ' + (m || '네트워크 오류'));
-    }
-  }
-  async function emailLogin(btn) {
-    const email = ($('loginEmail').value || '').trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { toast('이메일 주소를 확인해 주세요'); return $('loginEmail').focus(); }
-    btn.disabled = true; btn.textContent = '보내는 중…';
-    try { await CLOUD.sendLink(email); linkSent = email; loginErr = ''; renderMy(); setTimeout(() => $('loginCode') && $('loginCode').focus(), 50); }
-    catch (e) { console.warn(e); btn.disabled = false; btn.textContent = '로그인 링크 받기';
-      const m = e.message || '';
-      toast(/rate|seconds/i.test(m) ? '메일을 너무 자주 요청했어요. 잠시 후 다시 해 주세요'
-        : /not authorized/i.test(m) ? '이 주소로는 메일을 보낼 수 없어요(서버 메일 설정 필요)' : '메일을 보내지 못했어요 · ' + (m || '네트워크 오류')); }
-  }
+
   async function saveNick(btn) {
     const n = ($('nickName').value || '').trim();
     if (!n) { toast('닉네임을 적어 주세요'); return $('nickName').focus(); }
@@ -969,7 +933,7 @@
       const user = await CLOUD.session();
       if (user) {
         const [prof, mine] = await Promise.all([CLOUD.profile(), CLOUD.mine()]);
-        DB.user = { id: user.id, email: user.email, name: prof ? prof.nickname : '', since: prof ? String(prof.created_at).slice(0, 10) : today(), suggest: (user.email || '').split('@')[0].slice(0, 12) };
+        DB.user = { id: user.id, email: user.email, name: prof ? prof.nickname : '', since: prof ? String(prof.created_at).slice(0, 10) : today(), suggest: ((user.user_metadata && (user.user_metadata.name || user.user_metadata.full_name)) || (user.email || '').split('@')[0]).slice(0, 12) };
         Object.assign(DB, mine);
       } else Object.assign(DB, { user: null, alarms: {}, trips: [], likes: {} });
       DB.posts = await CLOUD.posts(DB.likes);
@@ -1448,11 +1412,7 @@
     if (t.hasAttribute('data-save-trip')) return saveTrip();
     if (d.loadTrip) return loadTrip(d.loadTrip);
     if (d.delTrip) { const id = d.delTrip; DB.trips = DB.trips.filter((x) => x.id !== id); save(); cloud((c) => c.delTrip(id)); refreshCalendar(); return renderMy(); }
-    if (t.hasAttribute('data-email-login')) return emailLogin(t);
-    if (t.hasAttribute('data-pw-login')) return pwAuth(t, false);
-    if (t.hasAttribute('data-pw-signup')) return pwAuth(t, true);
-    if (t.hasAttribute('data-relink')) { linkSent = ''; return renderMy(); }
-    if (t.hasAttribute('data-code-login')) return codeLogin(t);
+    if (d.social) return socialLogin(t, d.social);
     if (t.hasAttribute('data-nick')) return saveNick(t);
     if (t.hasAttribute('data-login')) { const n = ($('loginName').value || '').trim(); if (!n) { toast('닉네임을 적어 주세요'); return $('loginName').focus(); } DB.user = { name: n, since: today() }; save(); renderMy(); renderLeft(); return toast(`${n}님, 반가워요`); }
     if (t.hasAttribute('data-logout')) { if (CLOUD) { CLOUD.signOut(); return; } DB.user = null; save(); renderMy(); renderLeft(); return toast('로그아웃했어요'); }
@@ -1600,7 +1560,6 @@
     let first = true;
     CLOUD.onAuth((user) => {
       if (first) { first = false; return; } // 첫 호출은 아래 refreshCloud 가 처리
-      linkSent = '';
       if (user && S.panel !== 'my' && !(DB.user && DB.user.id === user.id)) openPanel('my');
       if (!user) toast('로그아웃했어요');
       refreshCloud();
