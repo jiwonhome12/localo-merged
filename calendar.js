@@ -31,8 +31,8 @@ const festivalCalendar = (() => {
   const koreaDateFormat = new Intl.DateTimeFormat('en', {
     year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Asia/Seoul',
   });
-  // 볼 수 있는 기간: 서비스 첫해 1월 ~ 2030년 12월(끝없이 과거·미래로 넘어가지 않게)
-  const MIN_YEAR = 2026, MAX_YEAR = 2030;
+  // 볼 수 있는 기간: 올해(한국 시간) 1월 ~ 12월. 반값여행 일정은 1년 단위로만 나오므로 다른 해로는 넘어가지 않는다.
+  const MIN_YEAR = Number(todayInKorea().slice(0, 4)), MAX_YEAR = MIN_YEAR;
   const MIN_MONTH = Date.UTC(MIN_YEAR, 0, 1), MAX_MONTH = Date.UTC(MAX_YEAR, 11, 1);
   const clampMonth = (date) => new Date(Math.max(MIN_MONTH, Math.min(MAX_MONTH, date.getTime())));
   const inRange = (iso) => iso >= MIN_YEAR + '-01-01' && iso <= MAX_YEAR + '-12-31';
