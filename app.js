@@ -1269,30 +1269,6 @@
     $('left').scrollTop = 0;
     record();
   }
-  // 입력한 말에서 데이터에 있는 지역과 장소를 찾아 보여 준다.
-  const promptCard = $('prompt-card'), promptQuery = $('travel-query'), promptStatus = $('prompt-status'), promptResults = $('prompt-results');
-  $('prompt-close').addEventListener('click', () => { promptCard.hidden = true; $('prompt-reopen').hidden = false; });
-  $('prompt-reopen').addEventListener('click', () => { promptCard.hidden = false; $('prompt-reopen').hidden = true; promptQuery.focus(); });
-  $('travel-prompt').addEventListener('submit', (event) => {
-    event.preventDefault();
-    const q = promptQuery.value.trim();
-    if (!q) { promptStatus.textContent = '원하는 여행을 먼저 입력해 주세요.'; promptQuery.focus(); return; }
-    const region = R.find((r) => q.includes(r.name) || (r.short.length > 1 && q.includes(r.short)));
-    const category = /카페|커피|디저트/.test(q) ? 'cafe' : /식당|음식|맛집|먹|밥/.test(q) ? 'food' : /숙소|숙박|호텔|펜션/.test(q) ? 'stay' : /관광|명소|구경/.test(q) ? 'spot' : null;
-    const pool = Object.values(PM).filter((p) => (!region || p.region_id === region.id) && (!category || p.category === category));
-    const named = pool.filter((p) => q.includes(p.name));
-    const matches = (named.length ? named : pool).slice(0, 4);
-    if (!region && !category && !named.length) {
-      promptStatus.textContent = '지역 이름이나 음식, 카페 같은 키워드를 함께 적어주세요.'; promptResults.innerHTML = ''; return;
-    }
-    promptStatus.textContent = matches.length ? `${region ? region.name + ' ' : ''}${category ? CAT[category].n + ' ' : ''}데이터에서 찾았어요. 장소를 선택하면 지역 지도가 열려요.` : '조건에 맞는 장소 데이터가 아직 없어요. 다른 지역이나 종류를 입력해 보세요.';
-    promptResults.innerHTML = matches.map((p) => `<button type="button" data-prompt-region="${esc(p.region_id)}"><b>${esc(p.name)}</b><span>${esc(RM[p.region_id].name)} · ${esc(CAT[p.category]?.n || '장소')}${p.price_text ? ' · ' + esc(p.price_text) : ''}</span></button>`).join('');
-  });
-  promptResults.addEventListener('click', (event) => {
-    const button = event.target.closest('[data-prompt-region]');
-    if (!button) return;
-    promptCard.hidden = true; $('prompt-reopen').hidden = false; openRegion(button.dataset.promptRegion);
-  });
   // 전국 지도(메인)로 돌아올 때마다 ㄹㅋ 마크가 한반도로 바뀌는 인트로를 다시 보여 준다
   function goHome() { stopZoom(); S.view = 'all'; S.rid = null; S.pid = null; setVB(VB0.slice()); renderAll(); playIntro(); record(); }
 
