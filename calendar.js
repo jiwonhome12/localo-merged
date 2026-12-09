@@ -476,5 +476,14 @@ const festivalCalendar = (() => {
     renderMonth();
   }
 
-  return { mount };
+  function regionSchedule(regionId) {
+    const items = schedules.filter((item) => item.region === regionId);
+    return {
+      application: items.find((item) => item.type === 'application') || null,
+      travel: items.find((item) => item.type === 'travel') || null,
+      events: items.filter((item) => item.type === 'event'),
+    };
+  }
+
+  return { mount, regionSchedule };
 })();

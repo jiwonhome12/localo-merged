@@ -17,7 +17,7 @@ const attr = (value) => String(value).replace(/[&"<]/g, (char) => ({
 const star = '<span class="tourism-star" aria-label="디지털 관광주민증 혜택">★</span>';
 const icons = {
   focus: '<path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/><circle cx="12" cy="12" r="2"/>',
-  bag: '<path d="m6.5 9 4-5.5M17.5 9l-4-5.5M3 9h18l-1.6 9.3a2 2 0 0 1-2 1.7H6.6a2 2 0 0 1-2-1.7L3 9Z"/><path d="M9 12.3v4M15 12.3v4"/>',
+  bag: '<path d="M6 5.5h12v16H6z"/><path d="M7.8 6.8V3.6a.7.7 0 0 1 1.4 0v3.2M11.3 6.8V3.6a.7.7 0 0 1 1.4 0v3.2M14.8 6.8V3.6a.7.7 0 0 1 1.4 0v3.2"/><path d="M8.8 11.5h6.4M8.8 15h4.5"/>',
 };
 
 for (const element of document.querySelectorAll('[data-icon]')) {
@@ -92,27 +92,513 @@ function slidePanel(panel, open, movingElement) {
   });
 }
 
-function syncRegionList() {
+let focusedCardAnim = null;
+const PEEL_REST = 32;
+const PEEL_HOVER = 42;
+let peelSize = PEEL_REST;
+let peelRaf = 0;
+let peelDrag = null;
+let peelCompleting = false;
+
+function cancelPeelAnimation() {
+  if (peelRaf) {
+    cancelAnimationFrame(peelRaf);
+    peelRaf = 0;
+  }
+}
+
+function peelGradientId(status) {
+  if (status === 'available') return 'peel-grad-available';
+  if (status === 'applying') return 'peel-grad-applying';
+  return 'peel-grad-neutral';
+}
+
+function clearFocusedSource() {
+  for (const row of $('region-pane').querySelectorAll('.region-row.is-focused-source')) {
+    row.classList.remove('is-focused-source');
+  }
+}
+
+function formatShortRange(item) {
+  const fmt = (iso) => iso.slice(5).replace('-', '.');
+  const range = item.start === item.end ? fmt(item.start) : `${fmt(item.start)} – ${fmt(item.end)}`;
+  return item.closingTime ? `${range} (${item.closingTime} 마감)` : range;
+}
+
+function focusedScheduleMarkup(regionId) {
+  const schedule = typeof festivalCalendar?.regionSchedule === 'function'
+    ? festivalCalendar.regionSchedule(regionId)
+    : {
+      application: applicationPeriods.find((item) => item.region === regionId) || null,
+      travel: travelPeriods.find((item) => item.region === regionId) || null,
+      events: [],
+    };
+  const rows = [];
+  if (schedule.application) {
+    rows.push(`<span class="focused-sched-row"><span class="focused-sched-key">신청 기간</span><span class="focused-sched-val">${formatShortRange(schedule.application)}</span></span>`);
+  }
+  if (schedule.travel) {
+    rows.push(`<span class="focused-sched-row"><span class="focused-sched-key">여행 기간</span><span class="focused-sched-val">${formatShortRange(schedule.travel)}</span></span>`);
+  }
+  for (const event of schedule.events.slice(0, 2)) {
+    rows.push(`<span class="focused-sched-row"><span class="focused-sched-key">${attr(event.name)}</span><span class="focused-sched-val">${formatShortRange(event)}</span></span>`);
+  }
+  if (!rows.length) {
+    rows.push('<span class="focused-sched-row is-empty"><span class="focused-sched-key">일정</span><span class="focused-sched-val">세부 일정 공고 예정</span></span>');
+  }
+  return `<span class="focused-schedule">${rows.join('')}</span>`;
+}
+
+function applyPeel(size) {
+  const card = $('focused-region-card');
+  const paper = card.querySelector('.focused-paper');
+  const svg = card.querySelector('.peel-layer');
+  if (!paper || !svg) return;
+  const W = paper.offsetWidth;
+  const H = paper.offsetHeight;
+  if (!W || !H) return;
+  const maxS = W + H;
+  const s = Math.max(0, Math.min(maxS, size));
+  peelSize = s;
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const shadowPoly = svg.querySelector('.peel-shadow-under');
+  const flapPoly = svg.querySelector('.peel-flap');
+  const creaseLine = svg.querySelector('.peel-crease');
+  if (s <= 0.5) {
+    paper.style.clipPath = 'none';
+    shadowPoly.setAttribute('points', '');
+    flapPoly.setAttribute('points', '');
+    creaseLine.setAttribute('visibility', 'hidden');
+    card.style.opacity = '';
+    card.style.transform = '';
+    return;
+  }
+  const ax = s <= W ? W - s : 0;
+  const ay = s <= W ? 0 : s - W;
+  const bx = s <= H ? W : W - (s - H);
+  const by = s <= H ? s : H;
+
+  const paperPts = [];
+  if (s <= W) paperPts.push([0, 0]);
+  paperPts.push([ax, ay], [bx, by]);
+  if (s <= H) paperPts.push([W, H]);
+  paperPts.push([0, H]);
+  paper.style.clipPath = `polygon(${paperPts.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(', ')})`;
+
+  // Exact isometric reflection of peeled region across diagonal crease y - x = s - W
+  const flapPts = [[ax, ay]];
+  if (s > W) flapPts.push([W - s, s - W]);
+  flapPts.push([W - s, s]);
+  if (s > H) flapPts.push([H - s + W, s]);
+  flapPts.push([bx, by]);
+  const ptsStr = flapPts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+  flapPoly.setAttribute('points', ptsStr);
+
+  const lift = Math.min(14, 2 + s * 0.045);
+  shadowPoly.setAttribute('points', ptsStr);
+  shadowPoly.setAttribute('transform', `translate(${(-lift * 0.45).toFixed(1)}, ${(lift * 0.7).toFixed(1)})`);
+  shadowPoly.setAttribute('opacity', String(Math.max(0, 1 - Math.max(0, s / maxS - 0.72) / 0.28)));
+
+  creaseLine.setAttribute('visibility', s >= maxS - 1 ? 'hidden' : 'visible');
+  creaseLine.setAttribute('x1', ax.toFixed(1));
+  creaseLine.setAttribute('y1', ay.toFixed(1));
+  creaseLine.setAttribute('x2', bx.toFixed(1));
+  creaseLine.setAttribute('y2', by.toFixed(1));
+
+  const progress = Math.max(0, (s - PEEL_REST) / Math.max(1, maxS - PEEL_REST));
+  if (progress > 0.68) {
+    const tail = (progress - 0.68) / 0.32;
+    card.style.opacity = String(Math.max(0, 1 - tail * tail));
+    card.style.transform = `translate(${(-tail * 20).toFixed(1)}px, ${(tail * 24).toFixed(1)}px)`;
+  } else {
+    card.style.opacity = '';
+    card.style.transform = '';
+  }
+}
+
+function animatePeelTo(targetS, duration = 200, onDone = null) {
+  cancelPeelAnimation();
+  const startS = peelSize;
+  if (Math.abs(targetS - startS) < 0.5 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    applyPeel(targetS);
+    onDone?.();
+    return;
+  }
+  const startTime = performance.now();
+  function step(now) {
+    const t = Math.min(1, (now - startTime) / duration);
+    const eased = 1 - (1 - t) ** 3;
+    applyPeel(startS + (targetS - startS) * eased);
+    if (t < 1) {
+      peelRaf = requestAnimationFrame(step);
+    } else {
+      peelRaf = 0;
+      onDone?.();
+    }
+  }
+  peelRaf = requestAnimationFrame(step);
+}
+
+function animatePeelOff(focusCard = false) {
+  if (peelCompleting || !state.region) return;
+  const card = $('focused-region-card');
+  const paper = card.querySelector('.focused-paper');
+  const maxS = paper ? paper.offsetWidth + paper.offsetHeight : 520;
+  peelCompleting = true;
+  peelDrag = null;
+  card.classList.add('is-peeling');
+  $('tourism-body').classList.add('is-peel-hiding');
+  const remaining = Math.max(0, 1 - peelSize / Math.max(1, maxS));
+  const duration = Math.max(150, Math.min(340, 140 + remaining * 220));
+  animatePeelTo(maxS, duration, () => {
+    peelCompleting = false;
+    card.classList.remove('is-peeling');
+    deselectRegion(focusCard, { peeled: true });
+  });
+}
+
+function bindPeelHandle() {
+  const handle = $('peel-handle');
+  const card = $('focused-region-card');
+  if (!handle) return;
+  handle.addEventListener('pointerenter', () => {
+    if (!peelDrag && !peelCompleting && !focusedCardAnim) animatePeelTo(PEEL_HOVER, 150);
+  });
+  handle.addEventListener('pointerleave', () => {
+    if (!peelDrag && !peelCompleting && !focusedCardAnim) animatePeelTo(PEEL_REST, 170);
+  });
+  handle.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || peelCompleting || !state.region) return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancelPeelAnimation();
+    if (focusedCardAnim) {
+      focusedCardAnim.cancel();
+      focusedCardAnim = null;
+    }
+    handle.setPointerCapture(event.pointerId);
+    const paper = card.querySelector('.focused-paper');
+    const maxS = paper ? paper.offsetWidth + paper.offsetHeight : 520;
+    const startS = Math.max(PEEL_REST, peelSize);
+    peelDrag = {
+      id: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startS,
+      maxS,
+      moved: false,
+      lastS: startS,
+      lastT: performance.now(),
+      vel: 0,
+    };
+    card.classList.add('is-peeling');
+    $('tourism-body').classList.add('is-peel-hiding');
+    applyPeel(startS);
+  });
+  handle.addEventListener('pointermove', (event) => {
+    if (!peelDrag || peelDrag.id !== event.pointerId) return;
+    const dxLeft = peelDrag.startX - event.clientX;
+    const dyDown = event.clientY - peelDrag.startY;
+    if (Math.hypot(dxLeft, dyDown) >= 6) peelDrag.moved = true;
+    const nextS = Math.max(18, Math.min(peelDrag.maxS, peelDrag.startS + (dxLeft + dyDown) * 0.56));
+    const now = performance.now();
+    const dt = Math.max(1, now - peelDrag.lastT);
+    peelDrag.vel = peelDrag.vel * 0.5 + ((nextS - peelDrag.lastS) / dt) * 0.5;
+    peelDrag.lastS = nextS;
+    peelDrag.lastT = now;
+    applyPeel(nextS);
+    const progress = (nextS - PEEL_REST) / Math.max(1, peelDrag.maxS - PEEL_REST);
+    if (progress >= 0.78) {
+      if (handle.hasPointerCapture(peelDrag.id)) handle.releasePointerCapture(peelDrag.id);
+      animatePeelOff(false);
+    }
+  });
+  function finishDrag(event, cancelled = false) {
+    if (!peelDrag || peelDrag.id !== event.pointerId) return;
+    const drag = peelDrag;
+    peelDrag = null;
+    if (handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
+    card.classList.remove('is-peeling');
+    const progress = (peelSize - PEEL_REST) / Math.max(1, drag.maxS - PEEL_REST);
+    if (!cancelled && (!drag.moved || progress >= 0.30 || (drag.vel > 0.42 && progress > 0.12))) {
+      animatePeelOff(false);
+    } else {
+      $('tourism-body').classList.remove('is-peel-hiding');
+      animatePeelTo(PEEL_REST, 220);
+    }
+  }
+  handle.addEventListener('pointerup', (event) => finishDrag(event, false));
+  handle.addEventListener('pointercancel', (event) => finishDrag(event, true));
+  handle.addEventListener('click', (event) => {
+    // Pointer click already handled on pointerup; handle keyboard Enter/Space activation here.
+    if (event.detail === 0) animatePeelOff(true);
+  });
+}
+
+function renderFocusedCard(regionId = state.region) {
+  const card = $('focused-region-card');
+  const region = regionById.get(regionId);
+  if (!region) return;
+  const status = travelStatus(region.id);
+  const title = travelLabels[status];
+  card.className = `focused-region-card ${status}`;
+  card.dataset.value = region.id;
+  card.style.opacity = '';
+  card.style.transform = '';
+  const gradId = peelGradientId(status);
+  card.innerHTML = `<div class="focused-paper">
+      <span class="focused-kicker"><span class="focused-province">${region.province}</span><span class="focused-kicker-dot" aria-hidden="true">·</span><span class="focused-status">${title}</span></span>
+      <h2 class="focused-title">${region.name}${region.star ? star : ''}</h2>
+      ${focusedScheduleMarkup(region.id)}
+    </div>
+    <svg class="peel-layer" aria-hidden="true">
+      <defs>
+        <linearGradient id="peel-grad-neutral" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#ded0bc"/>
+          <stop offset="30%" stop-color="#f7efe3"/>
+          <stop offset="72%" stop-color="#ece0cd"/>
+          <stop offset="100%" stop-color="#d7c5ad"/>
+        </linearGradient>
+        <linearGradient id="peel-grad-available" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#ebe09e"/>
+          <stop offset="32%" stop-color="#fffef2"/>
+          <stop offset="74%" stop-color="#faf2c4"/>
+          <stop offset="100%" stop-color="#e3d68f"/>
+        </linearGradient>
+        <linearGradient id="peel-grad-applying" x1="100%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="#8eb8e0"/>
+          <stop offset="32%" stop-color="#e3f2ff"/>
+          <stop offset="74%" stop-color="#b4d8f7"/>
+          <stop offset="100%" stop-color="#7eaed9"/>
+        </linearGradient>
+        <filter id="peel-flap-blur" x="-40%" y="-40%" width="180%" height="180%">
+          <feGaussianBlur stdDeviation="4.5"/>
+        </filter>
+      </defs>
+      <polygon class="peel-shadow-under" fill="rgba(54, 40, 28, 0.22)" filter="url(#peel-flap-blur)"/>
+      <polygon class="peel-flap" fill="url(#${gradId})"/>
+      <line class="peel-crease"/>
+    </svg>
+    <button type="button" class="peel-handle" id="peel-handle" aria-label="${region.province} ${region.name} 카드 귀접이를 왼쪽 아래로 당겨 벗기기"></button>`;
+  bindPeelHandle();
+}
+
+function regionCardSourceRect(regionId) {
+  const row = $('region-pane').querySelector(`.region-row[data-value="${regionId}"]`);
+  if (row && !$('region-list-panel').hidden && regionListVisible() && getComputedStyle(row).visibility !== 'hidden') {
+    const rect = row.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return rect;
+  }
+  const path = mapRegionPaths.get(regionId);
+  if (path) {
+    const rect = path.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return rect;
+  }
+  return null;
+}
+
+function finalizeTourismPanelHide() {
+  const panel = $('region-tourism');
+  const body = $('tourism-body');
+  const card = $('focused-region-card');
+  if (!panel.inert || card.classList.contains('is-returning')) return;
+  const animations = [...body.getAnimations(), ...card.getAnimations()];
+  if (!animations.length) {
+    card.hidden = true;
+    panel.hidden = true;
+    clearFocusedSource();
+    return;
+  }
+  Promise.allSettled(animations.map((animation) => animation.finished)).then(() => {
+    if (panel.inert && !card.classList.contains('is-returning') &&
+        !body.getAnimations().length && !card.getAnimations().length) {
+      card.hidden = true;
+      panel.hidden = true;
+      clearFocusedSource();
+    }
+  });
+}
+
+function syncFocusedCard(sourceRect = null, forceAnimate = false) {
+  const card = $('focused-region-card');
+  cancelPeelAnimation();
+  peelDrag = null;
+  peelCompleting = false;
+  card.classList.remove('is-peeling', 'is-returning');
+  $('tourism-body').classList.remove('is-peel-hiding');
+  $('tourism-body').style.opacity = '';
+  if (focusedCardAnim) {
+    focusedCardAnim.cancel();
+    focusedCardAnim = null;
+  }
+  const wasHidden = forceAnimate || card.hidden;
+  const prevRegion = card.dataset.value;
+  renderFocusedCard(state.region);
+  clearFocusedSource();
+  const sourceRow = $('region-pane').querySelector(`.region-row[data-value="${state.region}"]`);
+  if (sourceRow) sourceRow.classList.add('is-focused-source');
+  card.hidden = false;
+  if (!sourceRect || window.matchMedia('(prefers-reduced-motion: reduce)').matches || (!wasHidden && prevRegion === state.region)) {
+    applyPeel(PEEL_REST);
+    return;
+  }
+  const targetRect = card.getBoundingClientRect();
+  if (!targetRect.width || !targetRect.height) {
+    applyPeel(PEEL_REST);
+    return;
+  }
+  // Distinct rhythmic Post-it beats:
+  // 1) Peel off pinboard -> 2) Brief hold -> 3) Carry & expand -> 4) Hover pause -> 5) Crisp press-down stick -> Curl dog-ear.
+  applyPeel(0);
+  const dx = (sourceRect.left + sourceRect.width / 2) - (targetRect.left + targetRect.width / 2);
+  const dy = (sourceRect.top + sourceRect.height / 2) - (targetRect.top + targetRect.height / 2);
+  const sx = Math.max(0.28, Math.min(1.05, sourceRect.width / targetRect.width));
+  const sy = Math.max(0.28, Math.min(1.05, sourceRect.height / targetRect.height));
+  const startTilt = parseFloat(sourceRow?.style.getPropertyValue('--tilt')) || (dx > 0 ? -2.2 : 1.8);
+  const peelDir = dx > 0 ? -1 : 1;
+  const liftX = (dx + peelDir * 10).toFixed(1);
+  const liftY = (dy - 20).toFixed(1);
+  const liftSx = (sx * 1.12).toFixed(3);
+  const liftSy = (sy * 1.12).toFixed(3);
+  const liftTilt = (startTilt + peelDir * 6).toFixed(1);
+  focusedCardAnim = card.animate([
+    {
+      transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy}) rotate(${startTilt}deg) perspective(900px) rotateX(0deg) rotateY(0deg)`,
+      filter: 'drop-shadow(0 6px 12px rgba(68, 50, 38, 0.16))',
+      opacity: 0.96,
+      offset: 0,
+      easing: 'cubic-bezier(.14, .92, .24, 1)',
+    },
+    {
+      transform: `translate(${liftX}px, ${liftY}px) scale(${liftSx}, ${liftSy}) rotate(${liftTilt}deg) perspective(900px) rotateX(22deg) rotateY(${(peelDir * 14).toFixed(1)}deg)`,
+      filter: 'drop-shadow(0 28px 34px rgba(48, 36, 22, 0.30))',
+      opacity: 1,
+      offset: 0.20,
+      easing: 'linear',
+    },
+    {
+      transform: `translate(${(Number(liftX) + peelDir * 2).toFixed(1)}px, ${(Number(liftY) - 2).toFixed(1)}px) scale(${liftSx}, ${liftSy}) rotate(${liftTilt}deg) perspective(900px) rotateX(20deg) rotateY(${(peelDir * 12).toFixed(1)}deg)`,
+      filter: 'drop-shadow(0 28px 34px rgba(48, 36, 22, 0.28))',
+      opacity: 1,
+      offset: 0.34,
+      easing: 'cubic-bezier(.25, .82, .24, 1)',
+    },
+    {
+      transform: 'translate(4px, -10px) scale(1.045, 1.045) rotate(-2.2deg) perspective(900px) rotateX(11deg) rotateY(0deg)',
+      filter: 'drop-shadow(0 22px 30px rgba(48, 36, 22, 0.24))',
+      opacity: 1,
+      offset: 0.70,
+      easing: 'linear',
+    },
+    {
+      transform: 'translate(3px, -9px) scale(1.04, 1.04) rotate(-1.9deg) perspective(900px) rotateX(9deg) rotateY(0deg)',
+      filter: 'drop-shadow(0 20px 28px rgba(48, 36, 22, 0.22))',
+      opacity: 1,
+      offset: 0.80,
+      easing: 'cubic-bezier(.45, 0, .85, .35)',
+    },
+    {
+      transform: 'translate(0px, 1.5px) scale(0.985, 0.985) rotate(0.3deg) perspective(900px) rotateX(-2deg) rotateY(0deg)',
+      filter: 'drop-shadow(0 3px 7px rgba(56, 42, 26, 0.16))',
+      opacity: 1,
+      offset: 0.91,
+      easing: 'ease-out',
+    },
+    {
+      transform: 'translate(0, 0) scale(1, 1) rotate(0deg) perspective(900px) rotateX(0deg) rotateY(0deg)',
+      filter: 'drop-shadow(0 9px 20px rgba(68, 54, 40, 0.15))',
+      opacity: 1,
+      offset: 1,
+    },
+  ], { duration: 760 });
+  const anim = focusedCardAnim;
+  anim.finished.catch(() => {}).finally(() => {
+    if (focusedCardAnim === anim) focusedCardAnim = null;
+    if (!card.hidden && !peelDrag && !peelCompleting) animatePeelTo(PEEL_REST, 200);
+  });
+}
+
+new ResizeObserver(() => {
+  const card = $('focused-region-card');
+  if (!card.hidden && !peelDrag && !peelCompleting) applyPeel(peelSize);
+}).observe($('focused-region-card'));
+
+function animateFocusedCardOut(prevId, fromRect) {
+  const card = $('focused-region-card');
+  const panel = $('region-tourism');
+  if (focusedCardAnim) {
+    focusedCardAnim.cancel();
+    focusedCardAnim = null;
+  }
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const row = prevId && $('region-pane').querySelector(`.region-row[data-value="${prevId}"]`);
+  if (!fromRect || !row || reduced || getComputedStyle(row).visibility === 'hidden') {
+    card.classList.remove('is-returning');
+    card.hidden = true;
+    clearFocusedSource();
+    finalizeTourismPanelHide();
+    return;
+  }
+  const slider = compactRegions.matches ? row.closest('.province-group') : row.closest('.region-bank');
+  const sliderTransform = slider ? getComputedStyle(slider).transform : 'none';
+  const shiftX = sliderTransform && sliderTransform !== 'none' ? new DOMMatrix(sliderTransform).m41 : 0;
+  const rowRect = row.getBoundingClientRect();
+  if (!rowRect.width || !rowRect.height) {
+    card.classList.remove('is-returning');
+    card.hidden = true;
+    clearFocusedSource();
+    finalizeTourismPanelHide();
+    return;
+  }
+  const destLeft = rowRect.left - shiftX;
+  const destTop = rowRect.top;
+  clearFocusedSource();
+  row.classList.add('is-focused-source');
+  panel.hidden = false;
+  card.classList.add('is-returning');
+  card.hidden = false;
+  applyPeel(0);
+  const curRect = card.getBoundingClientRect();
+  const startDx = (fromRect.left + fromRect.width / 2) - (curRect.left + curRect.width / 2);
+  const startDy = (fromRect.top + fromRect.height / 2) - (curRect.top + curRect.height / 2);
+  const endDx = (destLeft + rowRect.width / 2) - (curRect.left + curRect.width / 2);
+  const endDy = (destTop + rowRect.height / 2) - (curRect.top + curRect.height / 2);
+  const sx = Math.max(0.25, Math.min(1.1, rowRect.width / curRect.width));
+  const sy = Math.max(0.25, Math.min(1.1, rowRect.height / curRect.height));
+  focusedCardAnim = card.animate([
+    { transform: `translate(${startDx}px, ${startDy}px) scale(1, 1)`, opacity: 1 },
+    { transform: `translate(${endDx}px, ${endDy}px) scale(${sx}, ${sy})`, opacity: 0.12 },
+  ], { duration: 340, easing: 'cubic-bezier(.22, .68, .25, 1)', fill: 'forwards' });
+  const anim = focusedCardAnim;
+  anim.finished.catch(() => {}).finally(() => {
+    if (focusedCardAnim === anim) focusedCardAnim = null;
+    card.classList.remove('is-returning');
+    anim.cancel();
+    if (!state.region) {
+      card.hidden = true;
+      clearFocusedSource();
+      finalizeTourismPanelHide();
+    }
+  });
+}
+
+function syncRegionList(sourceRect = null) {
   const open = regionListVisible();
   const panel = $('region-list-panel');
-  document.querySelector('[data-action="region-list"]')?.setAttribute('aria-expanded', String(open));
   slidePanel(panel, open, panel.querySelector('.rail-filter'));
-  syncTourismPanel(Boolean(state.region) && !open);
+  syncTourismPanel(Boolean(state.region) && !open, sourceRect);
 }
-compactRegions.addEventListener('change', syncRegionList);
+compactRegions.addEventListener('change', () => syncRegionList());
 
 function setRegionList(open, keyboard = false) {
   // The list is an overlay. Stop on the displayed frame if it opens mid-zoom.
-  if (open) {
-    cancelMapAnimation();
-    setRegionInfo(false);
-  }
+  if (open) cancelMapAnimation();
   state.regionListOpen = open;
   syncRegionList();
   if (keyboard) {
     const target = open
       ? $('region-pane').querySelector('.region-row[aria-pressed="true"]') || $('region-pane').querySelector('.rail-filter .chip[aria-pressed="true"]')
-      : document.querySelector('[data-action="region-list"]');
+      : ($('peel-handle') || mapViewport);
     target?.focus({ preventScroll: true });
   }
 }
@@ -159,23 +645,107 @@ function selectPhotoCategory(category) {
   renderTourismCategory();
 }
 
-function syncTourismPanel(open) {
+function syncTourismPanel(open, sourceRect = null) {
   const panel = $('region-tourism');
   const region = regionById.get(state.region);
   if (!region) delete panel.dataset.region;
-  if (open && panel.dataset.region !== region.id) {
-    // A selection via the map can switch directly between two open galleries.
-    panel.hidden = true;
+  if (!open) {
+    panel.inert = true;
     panel.dataset.open = 'false';
+    cancelPeelAnimation();
+    peelDrag = null;
+    if (focusedCardAnim && !$('focused-region-card').classList.contains('is-returning')) {
+      focusedCardAnim.cancel();
+      focusedCardAnim = null;
+    }
+    queueMicrotask(finalizeTourismPanelHide);
+    return;
+  }
+  if (!region) return;
+  const switchingRegion = panel.dataset.region !== region.id;
+  if (switchingRegion) {
     panel.dataset.region = region.id;
     $('region-tourism-title').textContent = region.name + ' 가볼 만한 곳';
     state.photoCategory = 'spot';
     renderTourismCategory();
   }
-  const opening = open && panel.dataset.open !== 'true';
-  slidePanel(panel, open, panel.firstElementChild);
-  if (opening) $('region-tourism-scroll').scrollTop = 0;
+  const wasHidden = panel.hidden || panel.dataset.open !== 'true';
+  panel.inert = false;
+  if (panel.hidden) {
+    panel.hidden = false;
+    panel.dataset.open = 'false';
+    panel.getBoundingClientRect();
+  }
+  syncFocusedCard(sourceRect, wasHidden);
+  panel.dataset.open = 'true';
+  if (wasHidden || switchingRegion) $('region-tourism-scroll').scrollTop = 0;
 }
+
+const regionTags = {
+  hwacheon: ['산천어', '파로호'],
+  pyeongchang: ['대관령', '오대산'],
+  hoengseong: ['한우', '숲체원'],
+  yeongwol: ['청령포', '별마로'],
+  jecheon: ['의림지', '청풍호'],
+  taean: ['안면도', '해변길'],
+  seocheon: ['갈대밭', '갯벌'],
+  andong: ['하회마을', '월영교', '도산서원'],
+  yeongcheon: ['보현산', '은해사'],
+  geochang: ['수승대', '동호숲'],
+  hamyang: ['상림숲', '남계서원', '학사루'],
+  hapcheon: ['해인사', '황매산'],
+  sancheong: ['지리산', '예담촌'],
+  hadong: ['화개장터', '녹차밭'],
+  miryang: ['영남루', '위양지'],
+  goseong: ['상족암', '해안길'],
+  namhae: ['다랭이마을', '독일마을'],
+  gochang: ['고창읍성', '고인돌', '선운사'],
+  yeonggwang: ['백수해안', '불갑사'],
+  yeongam: ['월출산', '구림마을'],
+  jangheung: ['편백숲', '정남진'],
+  gangjin: ['다산초당', '가우도'],
+  haenam: ['땅끝마을', '대흥사'],
+  goheung: ['나로우주', '쑥섬'],
+  wando: ['청산도', '다도해'],
+};
+
+const provinceScrapbook = {
+  충북: { indent: 26, tilt: -3.2 },
+  충남: { indent: 0,  tilt: 2.6 },
+  전북: { indent: 32, tilt: -2.5 },
+  전남: { indent: 4,  tilt: 2.9 },
+  강원: { indent: 18, tilt: 3.1 },
+  경북: { indent: 28, tilt: -3.4 },
+  경남: { indent: 4,  tilt: 2.3 },
+};
+
+const regionScrapbook = {
+  jecheon:     { tilt: -4.1, lead: 14, trail: 4,  drop: 0  },
+  taean:       { tilt: 3.6,  lead: 0,  trail: 8,  drop: 6  },
+  seocheon:    { tilt: -3.2, lead: 18, trail: 0,  drop: 0  },
+  gochang:     { tilt: -3.9, lead: 8,  trail: 6,  drop: 4  },
+  yeonggwang:  { tilt: 3.8,  lead: 0,  trail: 6,  drop: 8  },
+  yeongam:     { tilt: -3.3, lead: 14, trail: 0,  drop: 0  },
+  jangheung:   { tilt: 4.2,  lead: 4,  trail: 8,  drop: 10 },
+  gangjin:     { tilt: -4.0, lead: 18, trail: 0,  drop: 0  },
+  haenam:      { tilt: 3.1,  lead: 2,  trail: 10, drop: 8  },
+  goheung:     { tilt: 3.9,  lead: 14, trail: 0,  drop: 2  },
+  wando:       { tilt: -4.3, lead: 8,  trail: 4,  drop: 6  },
+  hwacheon:    { tilt: -3.8, lead: 0,  trail: 8,  drop: 0  },
+  pyeongchang: { tilt: 4.2,  lead: 14, trail: 0,  drop: 10 },
+  hoengseong:  { tilt: 2.9,  lead: 20, trail: 4,  drop: 0  },
+  yeongwol:    { tilt: -3.9, lead: 4,  trail: 8,  drop: 8  },
+  andong:      { tilt: 3.7,  lead: 0,  trail: 6,  drop: 0  },
+  yeongcheon:  { tilt: -3.6, lead: 18, trail: 0,  drop: 10 },
+  geochang:    { tilt: 3.9,  lead: 10, trail: 4,  drop: 8  },
+  hamyang:     { tilt: -3.8, lead: 4,  trail: 8,  drop: 0  },
+  hapcheon:    { tilt: 3.3,  lead: 14, trail: 0,  drop: 0  },
+  sancheong:   { tilt: -4.1, lead: 0,  trail: 8,  drop: 10 },
+  hadong:      { tilt: -3.1, lead: 20, trail: 0,  drop: 0  },
+  miryang:     { tilt: 4.3,  lead: 6,  trail: 8,  drop: 8  },
+  goseong:     { tilt: 3.5,  lead: 16, trail: 0,  drop: 2  },
+  namhae:      { tilt: -4.2, lead: 2,  trail: 6,  drop: 10 },
+};
 
 function regionListContent(statuses) {
   const availableCount = regions.filter((item) => statuses[item.id] === 'available').length;
@@ -183,20 +753,34 @@ function regionListContent(statuses) {
     chip('여행 가능 ' + availableCount, 'filter', 'available', false);
   function provinceCard(province) {
     const group = regions.filter((region) => region.province === province);
-    const rows = group.map((region) => {
+    const meta = provinceScrapbook[province] || { indent: 0, tilt: 0 };
+    const makeRow = (region) => {
       const status = statuses[region.id];
       const title = travelLabels[status];
+      const active = selectableStatus(status);
+      const pin = regionScrapbook[region.id] || { tilt: 0, lead: 0, trail: 0, drop: 0 };
+      const tags = (regionTags[region.id] || []).slice(0, 3);
+      const inner = active
+        ? `<span class="region-state">${title}</span>
+           <span class="region-name">${region.shortName}${region.star ? star : ''}</span>
+           ${tags.length ? `<span class="region-tags">${tags.map((tag) => `<span>#${tag}</span>`).join('')}</span>` : ''}`
+        : `<span class="region-name">${region.shortName}${region.star ? star : ''}</span>
+           ${status === 'unknown' ? '' : `<span class="region-state">${title}</span>`}`;
       return `
       <button type="button" class="region-row ${status}" data-action="region" data-value="${region.id}"
-        ${selectableStatus(status) ? 'aria-pressed="false"' : 'aria-disabled="true" tabindex="-1"'}
-        aria-label="${region.province} ${region.name}, ${title}" title="${region.province} ${region.name} · ${title}">
-        <span class="region-name">${region.shortName}${region.star ? star : ''}</span>
-        ${status === 'unknown' ? '' : `<span class="region-state">${title}</span>`}
+        style="--tilt:${pin.tilt}deg;--lead:${pin.lead}px;--trail:${pin.trail}px;--drop:${pin.drop}px"
+        aria-pressed="false" aria-label="${region.province} ${region.name}, ${title}" title="${region.province} ${region.name} · ${title}">
+        ${inner}
       </button>`;
-    }).join('');
-    return `<section class="province-group province-card" aria-labelledby="province-${province}">
-      <h2 id="province-${province}">${province}</h2>
-      <div class="province-tiles">${rows}</div>
+    };
+    const activeRows = group.filter((region) => selectableStatus(statuses[region.id])).map(makeRow).join('');
+    const inactiveRows = group.filter((region) => !selectableStatus(statuses[region.id])).map(makeRow).join('');
+    return `<section class="province-group province-card" style="--group-indent:${meta.indent}px;--tape-tilt:${meta.tilt}deg" aria-labelledby="province-${province}">
+      <header class="province-head"><h2 id="province-${province}">${province}</h2></header>
+      <div class="province-tiles">
+        ${activeRows ? `<div class="province-postits">${activeRows}</div>` : ''}
+        ${inactiveRows ? `<div class="province-dashed">${inactiveRows}</div>` : ''}
+      </div>
     </section>`;
   }
   const banks = [
@@ -212,7 +796,7 @@ function regionListContent(statuses) {
     </div><div class="region-list" tabindex="0" role="region" aria-label="시도별 지역 목록">${banks}</div>`;
 }
 
-function renderRegionPane() {
+function renderRegionPane(sourceRect = null) {
   const pane = $('region-pane');
   const now = new Date();
   const date = travelDateFormat.format(now), time = koreaClock.format(now);
@@ -230,100 +814,30 @@ function renderRegionPane() {
     button.setAttribute('aria-pressed', String(button.dataset.value === state.region));
   }
   $('workspace').classList.toggle('has-region', Boolean(state.region));
-  syncRegionList();
-}
-
-function refreshRegionInfo() {
-  const panel = $('region-information');
-  if (!panel.hidden && state.region) panel.innerHTML = regionDetail(regionById.get(state.region));
-}
-
-function setRegionInfo(open, focus = false) {
-  const panel = $('region-information');
-  const trigger = document.querySelector('[data-action="show-details"]');
-  if (open && !state.region) return;
-  panel.hidden = !open;
-  trigger?.setAttribute('aria-expanded', String(open));
-  if (open) {
-    refreshRegionInfo();
-    panel.scrollTop = 0;
-    if (focus) $('region-detail-name').focus({ preventScroll: true });
-  } else if (focus) {
-    trigger?.focus({ preventScroll: true });
-  }
+  syncRegionList(sourceRect);
 }
 
 document.addEventListener('pointerdown', (event) => {
-  if ($('basket-confirm').open) return;
+  if ($('basket-confirm').open || $('tab-delete-dialog')?.open) return;
   if ((state.region || compactRegions.matches) && regionListVisible() &&
-      !event.target.closest('#region-list-panel, [data-action="region-list"]')) {
+      !event.target.closest('#region-list-panel')) {
     setRegionList(false);
-  }
-  if (!$('region-information').hidden && !event.target.closest('#region-information, [data-action="show-details"]')) {
-    setRegionInfo(false);
   }
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || $('basket-confirm').open) return;
+  if (event.key !== 'Escape' || $('basket-confirm').open || $('tab-delete-dialog')?.open) return;
   if (regionListVisible() && (state.region || compactRegions.matches || $('region-list-panel').contains(event.target)) && state.page === 'map' && !$('intro').open) {
     event.preventDefault();
     event.stopPropagation();
     setRegionList(false, true);
-  } else if (!$('region-information').hidden) {
-    event.preventDefault();
-    event.stopPropagation();
-    setRegionInfo(false, true);
   }
 }, true);
-
-function regionDetail(region) {
-  const site = reservationSites[region.id];
-  const today = travelDateFormat.format(new Date());
-  const time = koreaClock.format(new Date());
-  const status = travelStatus(region.id, today, time);
-  const application = applicationPeriods.find((item) => item.region === region.id && openForApplications(item, today, time));
-  const period = travelPeriods.find((item) => item.region === region.id && item.end >= today);
-  const range = (item) => item.start.slice(5).replace('-', '.') + ' ~ ' + item.end.slice(5).replace('-', '.');
-  const photo = landmarkPhoto(region.id);
-  const filters = [['all', { name: '전체' }], ...Object.entries(categories)].map(([key, category]) =>
-    chip(category.name, 'category', key, state.category === key),
-  ).join('');
-  const regionPlaces = visiblePlaces().map((place) => `
-    <div class="place-row ${state.place === place.id ? 'selected' : ''}" id="place-${place.id}">
-      ${categoryIcon(place.category)}
-      <button type="button" class="place-info place-select" data-action="place" data-value="${place.id}"><b>${place.name}</b><span>${categories[place.category].name} · ${won(place.price)}</span></button>
-      <button type="button" class="place-add" data-action="add" data-value="${place.id}" aria-label="${place.name} 담기" ${state.basket.has(place.id) ? 'disabled' : ''}>${state.basket.has(place.id) ? '담음' : '담기'}</button>
-    </div>`).join('');
-
-  return `<div class="region-detail"><button type="button" class="info-close" data-action="hide-details" aria-label="지역 상세 닫기">×</button>
-    <div class="detail-name"><h2 tabindex="-1" id="region-detail-name">${region.name}</h2><span class="status-label ${status}">${travelLabels[status]}</span></div>
-    <p class="detail-meta">${region.province} ${region.newRegion ? '· 하반기 신규' : ''} ${region.star ? '· ' + star + ' 관광주민증 혜택' : ''}</p>
-    ${photo ? `<figure class="landmark-detail">
-      <img src="${attr(photo.src)}" alt="${attr(photo.alt)}" width="480" height="300" decoding="async">
-      <figcaption><strong>${attr(photo.caption)}</strong>
-        <span><a href="${attr(photo.source)}" target="_blank" rel="noreferrer">${attr(photo.credit)}</a>
-          · <a href="${attr(photo.licenseUrl)}" target="_blank" rel="noreferrer">${attr(photo.license)}</a> · 축소·크롭</span>
-      </figcaption></figure>` : ''}
-    <div class="region-facts"><h3>여행 및 환급 정보</h3>
-      <dl>${application ? `<div><dt>신청 기간</dt><dd>${range(application)}${application.closingTime ? ' ' + application.closingTime + ' 마감' : ''}</dd></div>` : ''}
-        ${period ? `<div><dt>여행 가능 기간</dt><dd>${range(period)}</dd></div>` : ''}
-        <div><dt>신청 조건</dt><dd>공고 확인 예정</dd></div>
-      <div><dt>환급 조건</dt><dd>공고 확인 예정</dd></div>
-      <div><dt>환급 방식</dt><dd>공고 확인 예정</dd></div>
-      <div><dt>공식 신청처</dt><dd><a href="${attr(site.url)}" target="_blank" rel="noopener noreferrer">${site.label || '사전 신청'} ↗</a></dd></div></dl>
-    </div>
-    <section class="places-heading" aria-label="장소 목록">
-      <h3>장소 둘러보기</h3><div class="filter-group" aria-label="장소 유형 필터">${filters}</div>
-      ${regionPlaces || '<p class="empty">표시할 예시 장소가 없어요.</p>'}
-    </section></div>`;
-}
 
 function project(lon, lat) {
   return [112 + (lon - 125.55) * 94, 32 + (38.7 - lat) * 109];
 }
 
 const mapRegionPaths = new Map();
-const emphasisBounds = new Map();
 const mapGeometry = $('map-geometry');
 const mapViewport = $('map-viewport');
 $('skip-map').addEventListener('click', (event) => {
@@ -343,43 +857,168 @@ let completeMapAnimation = null;
 let pendingZoom = null;
 let pendingAnchor = null;
 let pendingPhotoId = null;
+let highlightedRegion = null;
+let openedFromOverviewAt = 0;
+
+const MIN_ISLAND_AREA = 30;
+function polygonMetrics(subpath) {
+  const nums = subpath.match(/-?\d+(?:\.\d+)?/g);
+  if (!nums || nums.length < 6) return { area: 0, cx: 0 };
+  let area = 0;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  const count = nums.length >> 1;
+  for (let i = 0; i < count; i++) {
+    const x1 = +nums[i * 2];
+    const y1 = +nums[i * 2 + 1];
+    const j = (i + 1) % count;
+    const x2 = +nums[j * 2];
+    const y2 = +nums[j * 2 + 1];
+    area += x1 * y2 - x2 * y1;
+    if (x1 < minX) minX = x1;
+    if (x1 > maxX) maxX = x1;
+  }
+  return { area: Math.abs(area) * 0.5, cx: (minX + maxX) * 0.5 };
+}
+
+function stripSmallIslands(pathData, code) {
+  const parts = pathData.split(/(?=M)/).filter(Boolean);
+  if (parts.length <= 1) return pathData;
+  const kept = [];
+  let largest = parts[0];
+  let maxArea = -1;
+  for (const part of parts) {
+    const { area, cx } = polygonMetrics(part);
+    if (area > maxArea) {
+      maxArea = area;
+      largest = part;
+    }
+    if (area >= MIN_ISLAND_AREA || (code === '37' && cx > 690)) kept.push(part);
+  }
+  return (kept.length ? kept : [largest]).join('');
+}
 
 const provinceLayer = provincePaths.map(([code, path]) =>
-  `<path class="district province" data-province="${code}" d="${path}"/>`).join('');
+  `<path class="district province" data-province="${code}" d="${stripSmallIslands(path, code)}"/>`).join('');
 const targetLayer = targetPaths.map(([id, path]) =>
-  `<path class="district target" data-region="${id}" d="${path}"/>`).join('');
-mapGeometry.innerHTML = `<defs><filter id="land-shadow" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-    <feDropShadow dx="0" dy="1.5" stdDeviation="1.2" flood-color="#554d55" flood-opacity=".2"/>
-  </filter></defs>
+  `<path class="district target" data-region="${id}" d="${stripSmallIslands(path, id)}"/>`).join('');
+mapGeometry.innerHTML = `<defs>
+    <filter id="land-shadow" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="1.5" stdDeviation="1.2" flood-color="#554d55" flood-opacity=".2"/>
+    </filter>
+    <filter id="target-shadow" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0.3" dy="1.6" stdDeviation="1.3" flood-color="#4d3d52" flood-opacity=".22"/>
+    </filter>
+    <filter id="raised-shadow" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2.8" result="soft-blur"/>
+      <feOffset in="soft-blur" dx="0.6" dy="3.8" result="soft-offset"/>
+      <feFlood flood-color="#3c2a44" flood-opacity="0.28" result="soft-color"/>
+      <feComposite in="soft-color" in2="soft-offset" operator="in" result="shadow-soft"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="0.9" result="near-blur"/>
+      <feOffset in="near-blur" dx="0" dy="1.4" result="near-offset"/>
+      <feFlood flood-color="#4e3759" flood-opacity="0.24" result="near-color"/>
+      <feComposite in="near-color" in2="near-offset" operator="in" result="shadow-near"/>
+      <feMerge>
+        <feMergeNode in="shadow-soft"/>
+        <feMergeNode in="shadow-near"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
   <g id="map-provinces" fill-rule="evenodd" filter="url(#land-shadow)">${provinceLayer}</g>
   <g id="map-districts">${targetLayer}</g>
   <g id="district-halos" aria-hidden="true"></g>
+  <g id="raised-districts" aria-hidden="true"></g>
   <g class="district-outlines" aria-hidden="true"><path id="hover-outline"/><path id="selection-outline"/></g><g id="map-labels"></g>`;
 for (const path of mapGeometry.querySelectorAll('[data-region]')) {
   mapRegionPaths.set(path.dataset.region, path);
 }
 
 const districtOutlines = [$('hover-outline'), $('selection-outline')];
+const districtHalos = $('district-halos');
+const raisedDistricts = $('raised-districts');
 const landShadow = $('land-shadow');
 const shadowEffect = landShadow.firstElementChild;
+const targetShadow = $('target-shadow');
+const targetShadowEffect = targetShadow.firstElementChild;
+const raisedShadow = $('raised-shadow');
+const [raisedSoftBlur, raisedSoftOffset, , , raisedNearBlur, raisedNearOffset] = raisedShadow.children;
 
-// Lift the printed shape very slightly in the overview. Even outlying islands
-// move at most two screen pixels, and the base path owns every pointer event.
+// Lift active, selected, and hovered districts slightly in the overview for 3D depth.
+function overviewLiftFactor() {
+  return state.zoom >= 8 ? 0 : Math.min(1, (8 - state.zoom) / 7);
+}
+
+function districtLiftPx(tier) {
+  const base = tier === 'hover' ? 3.6 : tier === 'selected' ? 3.2 : 2.6;
+  return base * overviewLiftFactor();
+}
+
+function renderRaisedDistricts() {
+  const raised = [];
+  for (const [id] of mapRegionPaths) {
+    if (id === state.region || id === highlightedRegion) continue;
+    const status = travelStatus(id);
+    if (selectableStatus(status)) raised.push([id, status, 'active']);
+  }
+  if (state.region && state.region !== highlightedRegion && mapRegionPaths.has(state.region)) {
+    raised.push([state.region, travelStatus(state.region), 'selected']);
+  }
+  if (highlightedRegion && mapRegionPaths.has(highlightedRegion)) {
+    raised.push([highlightedRegion, travelStatus(highlightedRegion), 'hover']);
+  }
+  const signature = raised.map(([id, status, tier]) => `${id}:${status}:${tier}`).join(',');
+  if (raisedDistricts.dataset.raised !== signature) {
+    raisedDistricts.dataset.raised = signature;
+    raisedDistricts.innerHTML = raised.map(([id, status, tier]) => {
+      const d = mapRegionPaths.get(id).getAttribute('d');
+      return `<g class="raised-district ${status} tier-${tier}" data-region-raised="${id}" data-tier="${tier}" filter="url(#raised-shadow)">
+        <path class="district-extrude-base" d="${d}"/>
+        <path class="district-extrude-mid" d="${d}"/>
+        <path class="district-face" d="${d}"/>
+        <path class="district-rim" d="${d}"/>
+      </g>`;
+    }).join('');
+  }
+  if (mapLayout) syncRaisedDistricts(mapLayout.width / 620);
+}
+
+function syncRaisedDistricts(scale) {
+  const activeLiftPx = districtLiftPx('active');
+  if (activeLiftPx < 0.05) {
+    districtHalos.removeAttribute('transform');
+  } else {
+    districtHalos.setAttribute('transform', `translate(0 ${-activeLiftPx / scale})`);
+  }
+  for (const group of raisedDistricts.children) {
+    const liftPx = districtLiftPx(group.dataset.tier);
+    const [base, mid, face, rim] = group.children;
+    if (liftPx < 0.05) {
+      base.setAttribute('display', 'none');
+      mid.setAttribute('display', 'none');
+      face.removeAttribute('transform');
+      rim.removeAttribute('transform');
+    } else {
+      const liftUnits = liftPx / scale;
+      base.removeAttribute('display');
+      mid.removeAttribute('display');
+      mid.setAttribute('transform', `translate(0 ${-liftUnits * 0.5})`);
+      face.setAttribute('transform', `translate(0 ${-liftUnits})`);
+      rim.setAttribute('transform', `translate(0 ${-liftUnits})`);
+    }
+  }
+}
+
 function scaleDistrictOutline(layer) {
   const regionId = layer.dataset.outlineFor;
-  if (!regionId || !mapLayout || state.zoom >= 8) {
+  const tier = layer.id === 'hover-outline' || regionId === highlightedRegion ? 'hover' : 'selected';
+  const liftPx = districtLiftPx(tier);
+  if (!regionId || !mapLayout || liftPx < 0.05) {
     layer.removeAttribute('transform');
     return;
   }
-  if (!emphasisBounds.has(regionId)) {
-    const { x, y, width, height } = mapRegionPaths.get(regionId).getBBox();
-    if (!width || !height) return;
-    emphasisBounds.set(regionId, { x: x + width / 2, y: y + height / 2, radius: Math.hypot(width, height) / 2 });
-  }
-  const { x, y, radius } = emphasisBounds.get(regionId);
-  const screenRadius = radius * mapLayout.width / 620;
-  const amount = Math.min(.035, 2 / screenRadius) * (8 - state.zoom) / 7;
-  const transform = `matrix(${1 + amount} 0 0 ${1 + amount} ${-x * amount} ${-y * amount})`;
+  const scale = mapLayout.width / 620;
+  const transform = `translate(0 ${-liftPx / scale})`;
   if (layer.getAttribute('transform') !== transform) layer.setAttribute('transform', transform);
 }
 
@@ -460,6 +1099,23 @@ function syncMapProjection() {
   landShadow.setAttribute('height', (mapViewport.clientHeight + 12) / scale);
   shadowEffect.setAttribute('dy', 1.5 / scale);
   shadowEffect.setAttribute('stdDeviation', 1.2 / scale);
+  targetShadow.setAttribute('x', (x - 12) / scale);
+  targetShadow.setAttribute('y', (y - 12) / scale);
+  targetShadow.setAttribute('width', (mapViewport.clientWidth + 24) / scale);
+  targetShadow.setAttribute('height', (mapViewport.clientHeight + 24) / scale);
+  targetShadowEffect.setAttribute('dx', 0.3 / scale);
+  targetShadowEffect.setAttribute('dy', 1.6 / scale);
+  targetShadowEffect.setAttribute('stdDeviation', 1.3 / scale);
+  raisedShadow.setAttribute('x', (x - 24) / scale);
+  raisedShadow.setAttribute('y', (y - 24) / scale);
+  raisedShadow.setAttribute('width', (mapViewport.clientWidth + 48) / scale);
+  raisedShadow.setAttribute('height', (mapViewport.clientHeight + 48) / scale);
+  raisedSoftBlur.setAttribute('stdDeviation', 2.8 / scale);
+  raisedSoftOffset.setAttribute('dx', 0.6 / scale);
+  raisedSoftOffset.setAttribute('dy', 3.8 / scale);
+  raisedNearBlur.setAttribute('stdDeviation', 0.9 / scale);
+  raisedNearOffset.setAttribute('dy', 1.4 / scale);
+  syncRaisedDistricts(scale);
   // Leader offsets belong to the labels on screen, not to the terrain.
   // Ease them down to zero by 200%, where every label sits on its coordinate.
   const labelScale = Math.min(scale, 1) * Math.max(0, 2 - state.zoom);
@@ -604,12 +1260,11 @@ function renderMap() {
   const region = regionById.get(state.region);
   const matching = visibleRegions();
 
-  const heading = region
-    ? `<div><h1 id="map-title">${region.name} 지도</h1><p>${region.province} · ${travelLabels[travelStatus(region.id)]}</p></div>
-      <button type="button" class="chip mobile-details" data-action="show-details" aria-controls="region-information" aria-expanded="${!$('region-information').hidden}">지역 상세</button>`
+  const header = $('map-header');
+  header.classList.toggle('is-region-view', Boolean(region));
+  header.innerHTML = region
+    ? `<h1 id="map-title">${region.name}</h1>`
     : `<div><h1 id="map-title">반값여행 지역 지도</h1><p>예시 일정 · ${travelDateFormat.format(new Date()).replaceAll('-', '.')} 기준</p></div>`;
-  $('map-header').innerHTML = heading + `<button type="button" class="chip region-list-toggle" data-action="region-list"
-    aria-controls="region-list-panel" aria-expanded="${regionListVisible()}">지역 목록</button>`;
 
   highlightRegion(null);
   const activeBorders = [];
@@ -620,6 +1275,7 @@ function renderMap() {
   }
   renderDistrictHalos(activeBorders);
   setDistrictOutline($('selection-outline'), state.region);
+  renderRaisedDistricts();
 
   updatePlacePinZoom();
   renderMapMarkers(region, matching);
@@ -669,7 +1325,7 @@ function renderMapMarkers(region = regionById.get(state.region), matching = visi
       const offsetY = status === 'unknown' ? 0 : item.offsetY;
       if (status !== 'unknown') lines.push(`<line class="map-leader" data-leader="${item.id}" x1="${x}" y1="${y}" x2="${x}" y2="${y}"/><circle class="map-anchor" cx="${x}" cy="${y}" r="0"/>`);
       labels.push(`<button type="button" class="map-marker region-marker ${status}" data-action="region" data-value="${item.id}"
-        ${selectableStatus(status) ? '' : 'aria-disabled="true" tabindex="-1"'} aria-label="${item.name} ${travelLabels[status]}" style="${mapPosition(x, y)};--offset-x:${offsetX};--offset-y:${offsetY}">
+        aria-label="${item.name} ${travelLabels[status]}" style="${mapPosition(x, y)};--offset-x:${offsetX};--offset-y:${offsetY}">
         <span class="status-dot" aria-hidden="true"></span><span class="marker-name">${item.shortName}</span></button>`);
     }
   }
@@ -698,7 +1354,10 @@ function visibleMapBounds({ baseline = false, national = !state.region || state.
     // The map keeps its framing while the region list temporarily covers the gallery.
     left = Math.max(left, frame.left + parseFloat(getComputedStyle($('region-tourism')).width) + 6);
   }
-  const header = $('map-header').getBoundingClientRect();
+  const headerEl = $('map-header');
+  const header = headerEl.classList.contains('is-region-view')
+    ? { left: 0, right: 0, top: 0, bottom: 0 }
+    : headerEl.getBoundingClientRect();
   const regional = !baseline && !national;
   const belowHeader = (edge) => regional && header.bottom > top && header.top < bottom && header.right > left && header.left < edge
     ? header.bottom + 6 : top;
@@ -769,7 +1428,8 @@ function balloonFrame() {
   let rooms = [{ left: Math.max(0, viewport.left), top: Math.max(0, viewport.top),
     right: Math.min(innerWidth, viewport.left + mapViewport.clientWidth),
     bottom: Math.min(innerHeight, viewport.top + mapViewport.clientHeight) }];
-  const overlays = [...$('map-header').children, ...$('map-stage').querySelectorAll('.map-controls, .compass')];
+  const overlays = [...$('map-stage').querySelectorAll('.map-controls, .compass')];
+  if (!$('map-header').classList.contains('is-region-view')) overlays.push(...$('map-header').children);
   if (!$('region-tourism').inert) overlays.push($('region-tourism'));
   const bounds = overlays.map((element) => element.getBoundingClientRect()).filter((rect) => rect.width && rect.height);
   if (state.drawerOpen) {
@@ -836,6 +1496,7 @@ function positionPlacePreviews() {
   const frame = balloonFrame();
   const bounds = new Map([...mapScene.querySelectorAll('.map-marker.place')].map((pin) => [pin, pin.getBoundingClientRect()]));
   const occupied = [...bounds.values(), mapScene.querySelector('.area-label').getBoundingClientRect()];
+  if (!$('focused-region-card').hidden) occupied.push($('focused-region-card').getBoundingClientRect());
   const style = getComputedStyle(previews[0]);
   const size = parseFloat(style.width);
   const gap = parseFloat(style.getPropertyValue('--preview-gap'));
@@ -931,13 +1592,14 @@ function revealPlace() {
   positionBalloon();
 }
 
-let highlightedRegion = null;
 function highlightRegion(id) {
   if (id === highlightedRegion) return;
   mapRegionPaths.get(highlightedRegion)?.classList.remove('highlighted');
   mapScene.querySelector('.region-marker.highlighted')?.classList.remove('highlighted');
   highlightedRegion = id;
   setDistrictOutline($('hover-outline'), id !== state.region ? id : null);
+  scaleDistrictOutline($('selection-outline'));
+  renderRaisedDistricts();
   if (id) {
     mapRegionPaths.get(id)?.classList.add('highlighted');
     mapScene.querySelector(`.region-marker[data-value="${id}"]`)?.classList.add('highlighted');
@@ -963,8 +1625,28 @@ for (const container of [$('region-pane'), mapScene]) {
 }
 
 mapGeometry.addEventListener('click', (event) => {
+  if (event.detail >= 2) return;
   const path = event.target.closest('[data-region]');
-  if (path) selectRegion(path.dataset.region, false);
+  if (!path || path.dataset.region === state.region) return;
+  selectRegion(path.dataset.region, false);
+});
+mapViewport.addEventListener('dblclick', (event) => {
+  if (state.page !== 'map' || suppressPanClick) return;
+  if (event.target.closest('.map-marker, .place-balloon, button, a, input, select, details')) return;
+  const effectiveZoom = pendingZoom ?? state.zoom;
+  if (!state.region && effectiveZoom <= 1.001) return;
+  if (state.region && performance.now() - openedFromOverviewAt < 380) return;
+  event.preventDefault();
+  window.getSelection()?.removeAllRanges();
+  if (state.region) {
+    deselectRegion(false);
+  } else {
+    cancelMapAnimation();
+    stopPanning();
+    const previous = currentMapCamera();
+    pendingZoom = 1;
+    animateMap(previous, overviewCenter(), 1, fittedMapWidth());
+  }
 });
 function updateAfterPan() {
   syncMapProjection();
@@ -992,9 +1674,14 @@ let suppressPanClick = false;
 let pointerOnMap = false;
 let keyboardNavigation = true;
 function releasePan() {
+  const wasActive = panPointer?.active;
   if (panPointer && mapViewport.hasPointerCapture(panPointer.id)) mapViewport.releasePointerCapture(panPointer.id);
   panPointer = null;
   mapViewport.classList.remove('panning');
+  if (wasActive) {
+    suppressPanClick = true;
+    window.setTimeout(() => { suppressPanClick = false; }, 0);
+  }
 }
 
 function stopPanning() {
@@ -1015,6 +1702,12 @@ window.addEventListener('keyup', (event) => { if (event.code === 'Space') stopPa
 window.addEventListener('pointerdown', () => { keyboardNavigation = false; });
 window.addEventListener('blur', () => {
   stopPanning();
+  if (peelDrag) {
+    peelDrag = null;
+    $('focused-region-card').classList.remove('is-peeling');
+    $('tourism-body').style.opacity = '';
+    animatePeelTo(PEEL_REST, 160);
+  }
   if (pendingPhotoId) cancelMapAnimation();
 });
 window.addEventListener('hashchange', () => {
@@ -1031,14 +1724,27 @@ document.addEventListener('keydown', (event) => {
 }, true);
 mapViewport.addEventListener('pointerdown', (event) => {
   suppressPanClick = false;
-  if (!panArmed || !event.isPrimary || event.button !== 0) return;
-  cancelMapAnimation();
-  event.preventDefault();
-  event.stopImmediatePropagation();
-  mapViewport.setPointerCapture(event.pointerId);
-  panPointer = { id: event.pointerId, x: event.clientX, y: event.clientY };
-  suppressPanClick = true;
-  mapViewport.classList.add('panning');
+  if (!event.isPrimary || event.button !== 0) return;
+  if (event.pointerType === 'touch' && state.zoom > 1 && !panArmed) return;
+  if (!panArmed && event.target.closest('[data-drag-place], .place-balloon')) return;
+  const vpRect = mapViewport.getBoundingClientRect();
+  if (event.clientX >= vpRect.left + mapViewport.clientWidth || event.clientY >= vpRect.top + mapViewport.clientHeight) return;
+  panPointer = {
+    id: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    x: event.clientX,
+    y: event.clientY,
+    active: panArmed,
+  };
+  if (panArmed) {
+    cancelMapAnimation();
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    mapViewport.setPointerCapture(event.pointerId);
+    suppressPanClick = true;
+    mapViewport.classList.add('panning');
+  }
 }, true);
 document.addEventListener('click', (event) => {
   if (!suppressPanClick || !event.detail || !event.composedPath().includes(mapViewport)) return;
@@ -1047,11 +1753,18 @@ document.addEventListener('click', (event) => {
   event.stopImmediatePropagation();
 }, true);
 mapViewport.addEventListener('pointerenter', () => { pointerOnMap = true; });
-mapViewport.addEventListener('pointermove', (event) => {
-  keyboardNavigation = false;
-  pointerOnMap = true;
+window.addEventListener('pointermove', (event) => {
   if (!panPointer || panPointer.id !== event.pointerId) return;
-  if (!(event.buttons & 1)) { releasePan(); return; }
+  if (event.pointerType === 'mouse' && !(event.buttons & 1)) { releasePan(); return; }
+  if (!panPointer.active) {
+    if (Math.hypot(event.clientX - panPointer.startX, event.clientY - panPointer.startY) < 5) return;
+    panPointer.active = true;
+    suppressPanClick = true;
+    cancelMapAnimation();
+    window.getSelection?.()?.removeAllRanges?.();
+    if (!mapViewport.hasPointerCapture(event.pointerId)) mapViewport.setPointerCapture(event.pointerId);
+    mapViewport.classList.add('panning');
+  }
   const dx = event.clientX - panPointer.x;
   const dy = event.clientY - panPointer.y;
   if (state.zoom <= 1) {
@@ -1066,9 +1779,16 @@ mapViewport.addEventListener('pointermove', (event) => {
   panPointer.x = event.clientX;
   panPointer.y = event.clientY;
 });
-for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
-  mapViewport.addEventListener(type, (event) => { if (panPointer?.id === event.pointerId) releasePan(); });
+mapViewport.addEventListener('pointermove', () => {
+  keyboardNavigation = false;
+  pointerOnMap = true;
+});
+for (const type of ['pointerup', 'pointercancel']) {
+  window.addEventListener(type, (event) => { if (panPointer?.id === event.pointerId) releasePan(); });
 }
+mapViewport.addEventListener('lostpointercapture', (event) => {
+  if (panPointer?.id === event.pointerId) releasePan();
+});
 mapViewport.addEventListener('pointerleave', () => { pointerOnMap = false; });
 mapViewport.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && state.place) closeBalloon(true);
@@ -1103,7 +1823,6 @@ function closeBalloon(focusPin) {
   mapScene.querySelector('.place-balloon')?.remove();
   pin?.classList.remove('active');
   pin?.setAttribute('aria-expanded', 'false');
-  $('region-information').querySelector('.place-row.selected')?.classList.remove('selected');
   positionPlacePreviews();
   if (focusPin) (pin || mapViewport).focus({ preventScroll: true });
 }
@@ -1161,7 +1880,6 @@ function locateLandmark(caption) {
   if (!photo || !Number.isFinite(photo.lat) || !Number.isFinite(photo.lon)) return;
   cancelMapAnimation();
   stopPanning();
-  setRegionInfo(false);
   closeBalloon(false);
   setLandmark(photo);
   const [x, y] = project(photo.lon, photo.lat);
@@ -1175,7 +1893,6 @@ function selectPlace(id, fromPin, keyboard) {
   if (!place || place.region !== state.region) return;
   if (state.landmark) setLandmark(null);
   cancelMapAnimation();
-  setRegionInfo(false);
   function showPhoto() {
     if (state.page !== 'map' || state.region !== place.region || !placePinsVisible()) return;
     state.place = id;
@@ -1284,9 +2001,6 @@ function renderTrip() {
   $('cart-count').hidden = count === 0;
   $('cart-count').textContent = count;
   $('trip-count').textContent = count ? `${regionIds.length}개 지역 · ${count}곳` : '담은 장소 0곳';
-  const destination = state.page === 'map' && regionById.get(state.region);
-  $('trip-destination').hidden = !destination;
-  $('trip-region').textContent = destination ? destination.name : '';
   $('cart-toggle').setAttribute('aria-label', `여행 일정표 ${state.drawerOpen ? '닫기' : '열기'}, 담은 장소 ${count}곳`);
   $('people-label').textContent = state.people + '명';
   document.querySelector('[data-action="people"][data-delta="-1"]').disabled = state.people <= 1;
@@ -1298,8 +2012,12 @@ function renderTrip() {
   const tripItems = $('trip-items');
   const openStops = new Set([...tripItems.querySelectorAll('.stop-editor[open]')].map((editor) => editor.dataset.stop));
   const tabs = [['all', '전체'], ...regionIds.map((id) => [id, regionById.get(id).shortName])];
+  const regionBanner = stops.length && (state.page === 'map' || regionIds.length === 1)
+    ? `<div class="trip-region-banner" aria-label="담은 지역">${regionIds.map((id) => `<span class="trip-region-tag">${attr(regionById.get(id).name)}</span>`).join('')}</div>`
+    : '';
   tripItems.innerHTML = stops.length ? `
     ${state.page === 'planner' && regionIds.length > 1 ? `<div class="trip-tabs" aria-label="일정과 경비를 볼 지역">${tabs.map(([key, label]) => chip(label, 'basket-region', key, regionFilter === key)).join('')}</div>` : ''}
+    ${regionBanner}
     <ol class="itinerary-list" aria-label="방문 순서로 정리한 여행 일정">${shown.map((stop, i) => basketItem(stop, openStops.has(stop.place.id), i, shown.length)).join('')}</ol>`
     : `<div class="cart-empty">
       <span class="cart-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round">${icons.bag}</svg></span>
@@ -1327,7 +2045,6 @@ function renderPage() {
   const changedPage = page !== state.page;
   if (changedPage && $('plan-save-dialog').open) $('plan-save-dialog').close();
   if (changedPage && $('basket-confirm').open) $('basket-confirm').close('keep');
-  if (changedPage) setRegionInfo(false);
   if (changedPage) myPlans.switchPage(state.page, page);
   state.page = page;
   document.title = { map: '지역 지도', planner: '여행 플래너', calendar: '축제 캘린더' }[page] + ' · 로컬로';
@@ -1358,38 +2075,89 @@ function renderPage() {
   }
 }
 
-function selectRegion(regionId, focusHeading) {
-  if (regionId && !selectableStatus(travelStatus(regionId))) return;
+function deselectRegion(focusCard = false, { peeled = false } = {}) {
+  if (!state.region) return;
+  const prevId = state.region;
+  const focusedCard = $('focused-region-card');
+  const fromRect = !peeled && !focusedCard.hidden ? focusedCard.getBoundingClientRect() : null;
+  cancelPeelAnimation();
+  peelDrag = null;
+  peelCompleting = false;
+  focusedCard.classList.remove('is-peeling');
+  if (!peeled) {
+    $('tourism-body').classList.remove('is-peel-hiding');
+    $('tourism-body').style.opacity = '';
+  }
+  cancelMapAnimation();
+  stopPanning();
+  const previous = currentMapCamera();
+  if (state.landmark) setLandmark(null);
+  closeBalloon(false);
+  state.region = null;
+  state.regionListOpen = !compactRegions.matches;
+  state.category = 'all';
+  state.place = null;
+  state.drawerManuallyClosed = false;
+  setCartOpen(false);
+  renderTrip();
+  renderRegionPane();
+  renderMap();
+  if (peeled) {
+    const panel = $('region-tourism');
+    panel.hidden = true;
+    focusedCard.classList.remove('is-returning');
+    focusedCard.hidden = true;
+    focusedCard.style.opacity = '';
+    focusedCard.style.transform = '';
+    $('tourism-body').classList.remove('is-peel-hiding');
+    $('tourism-body').style.opacity = '';
+    clearFocusedSource();
+  } else {
+    animateFocusedCardOut(prevId, fromRect);
+  }
+  const fittedWidth = fittedMapWidth();
+  pendingZoom = 1;
+  animateMap(previous, overviewCenter(), 1, fittedWidth);
+  if (focusCard) {
+    const visibleClass = state.filter === 'available' ? '.available' : '';
+    const row = $('region-pane').querySelector(`.region-row${visibleClass}[data-value="${prevId}"]`);
+    (row || $('region-pane').querySelector('.rail-filter [aria-pressed="true"]') || mapViewport).focus({ preventScroll: true });
+  }
+}
+
+function selectRegion(regionId, focusHeading, passedRect = null) {
+  if (!regionId) {
+    deselectRegion(focusHeading);
+    return;
+  }
+  if (!regionById.has(regionId)) return;
   const previousRegion = state.region;
-  const repeated = regionId && regionId === previousRegion;
+  const repeated = regionId === previousRegion;
+  const sourceRect = passedRect || regionCardSourceRect(regionId);
   const currentZoom = pendingZoom ?? state.zoom;
   cancelMapAnimation();
   stopPanning();
   const previous = currentMapCamera();
   if (!repeated) {
+    if (!previousRegion) openedFromOverviewAt = performance.now();
     if (state.landmark) setLandmark(null);
-    setRegionInfo(false);
     state.region = regionId;
-    state.regionListOpen = !regionId;
+    state.regionListOpen = false;
     state.category = 'all';
     state.place = null;
     state.drawerManuallyClosed = false;
-    setCartOpen(Boolean(regionId));
+    setCartOpen(true);
     renderTrip();
-    renderRegionPane();
+    renderRegionPane(sourceRect);
     renderMap();
   }
   const fittedWidth = fittedMapWidth();
-  const region = regionById.get(regionId);
-  const { center, zoom } = region ? regionCamera(regionId, fittedWidth) : { center: overviewCenter(), zoom: 1 };
+  const { center, zoom } = regionCamera(regionId, fittedWidth);
   const targetZoom = repeated && currentZoom >= zoom ? Math.min(maxMapZoom, currentZoom * 1.25) : zoom;
   pendingZoom = targetZoom;
   animateMap(previous, center, targetZoom, fittedWidth);
   if (focusHeading) {
-    const visibleClass = state.filter === 'available' ? '.available' : '';
-    const previousButton = $('region-pane').querySelector(`.region-row${visibleClass}[data-value="${previousRegion}"]`);
-    const target = region ? $('region-tourism-scroll')
-      : previousButton || $('region-pane').querySelector('.rail-filter [aria-pressed="true"]');
+    const target = $('peel-handle') || $('region-tourism-scroll');
     (target || mapViewport).focus({ preventScroll: true });
   }
 }
@@ -1399,7 +2167,6 @@ function updateBasket() {
   myPlans.saveEdits();
   renderTrip();
   if (state.page === 'map' && state.region) {
-    refreshRegionInfo();
     renderMap();
   }
 }
@@ -1419,34 +2186,13 @@ function toggleCart() {
   setCartOpen(!state.drawerOpen);
 }
 
-function switchTripRegion() {
-  if (!state.region) return;
-  if (state.landmark) setLandmark(null);
-  setRegionList(true);
-  stopPanning();
-  state.region = null;
-  state.category = 'all';
-  state.place = null;
-  renderRegionPane();
-  renderMap();
-  renderTrip();
-  setCartOpen(false);
-  if (state.basket.size) {
-    const confirm = $('basket-confirm');
-    confirm.returnValue = 'keep';
-    confirm.showModal();
-  } else {
-    setRegionList(true, true);
-  }
-}
-
 $('basket-confirm').addEventListener('close', () => {
   if ($('basket-confirm').returnValue === 'clear') {
     state.basket.clear();
     updateBasket();
     $('cart-announcement').textContent = '담은 장소를 모두 삭제했어요.';
   }
-  if (state.page === 'map') setRegionList(true, true);
+  if (state.page === 'map' && !compactRegions.matches) setRegionList(true, true);
 });
 
 function addPlace(id) {
@@ -1465,7 +2211,7 @@ document.addEventListener('localo:place', (event) => {
 
 document.addEventListener('click', (event) => {
   if (state.drawerOpen && !state.region && !state.basket.size && !$('cart-dock').contains(event.target) &&
-      !event.target.closest('dialog, [data-action="region-list"], #region-list-panel [data-action="filter"]')) setCartOpen(false);
+      !event.target.closest('dialog, #region-list-panel [data-action="filter"]')) setCartOpen(false);
 }, true);
 
 document.addEventListener('keydown', (event) => {
@@ -1583,23 +2329,16 @@ document.addEventListener('click', (event) => {
       renderMap();
       break;
     case 'region': {
-      if (button.getAttribute('aria-disabled') === 'true') return;
-      if (value === state.region && button.closest('#region-list-panel')) {
-        setRegionList(false, keyboard);
+      if (value === state.region) {
+        deselectRegion(keyboard);
         return;
       }
-      selectRegion(value, keyboard);
+      const rect = button.closest('#region-list-panel') ? button.getBoundingClientRect() : null;
+      selectRegion(value, keyboard, rect);
       return;
     }
-    case 'region-list':
-      setRegionList(!regionListVisible(), keyboard);
-      return;
-    case 'show-details':
-      if (regionListVisible()) setRegionList(false);
-      setRegionInfo($('region-information').hidden, keyboard);
-      return;
-    case 'hide-details':
-      setRegionInfo(false, true);
+    case 'deselect-region':
+      deselectRegion(keyboard);
       return;
     case 'zoom-in':
     case 'zoom-out':
@@ -1609,7 +2348,6 @@ document.addEventListener('click', (event) => {
     case 'category':
       state.category = value;
       state.place = null;
-      refreshRegionInfo();
       renderMap();
       break;
     case 'place':
@@ -1644,9 +2382,6 @@ document.addEventListener('click', (event) => {
     case 'toggle-cart':
       toggleCart();
       break;
-    case 'switch-region':
-      switchTripRegion();
-      return;
     case 'add':
       addPlace(value);
       if (keyboard) $('cart-toggle').focus({ preventScroll: true });
@@ -1709,7 +2444,7 @@ for (const id of ['start-date', 'end-date']) {
 const tourismScroll = $('region-tourism-scroll');
 const photoOptions = Object.entries(photoCategories);
 $('tourism-filters').innerHTML = photoOptions.map(([value, label]) =>
-  `<button type="button" data-action="photo-category" data-value="${value}" aria-controls="region-tourism-cards">${label}</button>`).join('');
+  `<button type="button" data-action="photo-category" data-value="${value}" aria-controls="region-tourism-cards"><span class="crayon-label">${label}</span></button>`).join('');
 $('tourism-select').innerHTML = photoOptions.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
 $('tourism-select').addEventListener('change', (event) => selectPhotoCategory(event.target.value));
 
