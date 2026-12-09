@@ -1293,16 +1293,6 @@
     if (!button) return;
     promptCard.hidden = true; $('prompt-reopen').hidden = false; openRegion(button.dataset.promptRegion);
   });
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  $('prompt-mic').addEventListener('click', () => {
-    if (!SpeechRecognition) { promptStatus.textContent = '이 브라우저는 음성 입력을 지원하지 않아요. 직접 입력해 주세요.'; return; }
-    const recognition = new SpeechRecognition(); recognition.lang = 'ko-KR'; recognition.interimResults = false;
-    $('prompt-mic').disabled = true; promptStatus.textContent = '듣고 있어요. 원하는 여행을 말씀해 주세요.';
-    recognition.onresult = (event) => { promptQuery.value = event.results[0][0].transcript; promptStatus.textContent = '인식한 내용을 확인하고 찾아보기를 눌러주세요.'; };
-    recognition.onerror = () => { promptStatus.textContent = '음성을 인식하지 못했어요. 마이크 권한을 확인하거나 직접 입력해 주세요.'; };
-    recognition.onend = () => { $('prompt-mic').disabled = false; };
-    try { recognition.start(); } catch (error) { $('prompt-mic').disabled = false; promptStatus.textContent = '음성 입력을 시작하지 못했어요. 직접 입력해 주세요.'; }
-  });
   // 전국 지도(메인)로 돌아올 때마다 ㄹㅋ 마크가 한반도로 바뀌는 인트로를 다시 보여 준다
   function goHome() { stopZoom(); S.view = 'all'; S.rid = null; S.pid = null; setVB(VB0.slice()); renderAll(); playIntro(); record(); }
 
