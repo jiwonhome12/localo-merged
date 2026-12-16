@@ -24,15 +24,20 @@
   const SIDO_ORDER = ['강원', '충북', '충남', '경북', '경남', '전북', '전남'];
 
   // 지역 = 상태 + 지리 정보
-  // 시트의 신청 상태는 확인한 날 기준이라, 여행 기간이나 이번 차수 신청 기간이 끝났으면 화면에서는 '마감'으로 바꾼다
+  // 시트의 신청 상태는 확인한 날 기준이라, 이번 차수의 신청·여행 기간이 끝났으면 화면에서는 '마감'으로 바꾼다.
+  // 차수가 연장되면 전체 기간(period)은 옛 날짜로 남으므로, 차수 문구(round)에 끝나는 날이 있으면 그것만 본다
   const KST_TODAY = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
   function liveStatus(r) {
     if (r.status === 'closed') return 'closed';
     const year = ((r.period || '').match(/(20\d\d)-/) || [])[1] || KST_TODAY.slice(0, 4);
-    const ymd = (m, d) => `${year}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    const ends = [];
-    const pe = (r.period || '').match(/~\s*(?:20\d\d-)?(\d{1,2})-(\d{1,2})/); if (pe) ends.push(ymd(pe[1], pe[2]));
-    const ae = (r.round || '').match(/신청[^~)]*~\s*(?:20\d\d-)?(\d{1,2})[-/](\d{1,2})/); if (ae) ends.push(ymd(ae[1], ae[2]));
+    const endsIn = (text, res) => res.map((re) => (text || '').match(re)).filter(Boolean)
+      .map((m) => `${m[1] || year}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`);
+    const round = endsIn(r.round, [
+      /(?:신청|모집)[^~)]*~\s*(?:(20\d\d)-)?(\d{1,2})[-/](\d{1,2})/,
+      /신청\s*(?:(20\d\d)-)?(\d{1,2})[-/](\d{1,2})까지/,
+      /여행[^~)]*~\s*(?:(20\d\d)-)?(\d{1,2})[-/](\d{1,2})/,
+    ]);
+    const ends = round.length ? round : endsIn(r.period, [/~\s*(?:(20\d\d)-)?(\d{1,2})-(\d{1,2})/]);
     return ends.some((e) => KST_TODAY > e) ? 'closed' : r.status;
   }
   const R = REG.map((r) => ({ ...r, ...GEO.regions[r.id], status: liveStatus(r), short: r.name.slice(0, -1), name: r.name, sido: r.sido }));
@@ -1448,7 +1453,7 @@
     if (t.hasAttribute('data-cmp-more')) { S.cmpMore = !S.cmpMore; return renderCompare(); }
     if (d.cmpR) { if (mobile()) { restoring = true; openPanel(null); restoring = false; } return openRegion(d.cmpR); }
     if (d.basket) { S.basket = d.basket; S.route = null; drawRoute(); renderStack(); renderRoute(); renderOverlay(); return; }
-    if (t.hasAttribute('data-route')) return toggleRoute();
+    if (t.hasAttribute('data-route')) { toggleRoute(); if (S.route && mobile()) setSheet('peek'); return; } // 장소 목록이 지도를 덮고 있으면 코스가 안 보인다
     if (d.tab === 'map' && t.closest('.tabbar')) return goMain();
     if (d.tab === 'trip' && S.panel === 'trip') { cartClosed = true; return openPanel(null); } // 가방 버튼을 다시 누르면 닫기
     if (d.tab === 'map' && S.panel === 'trip') cartClosed = true;
